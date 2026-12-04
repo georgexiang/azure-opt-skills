@@ -150,7 +150,7 @@ Support extension 的该命令会将 REST `properties` 展平，上述查询使�
 - 明确的 Azure 资源不存在错误（404/`ResourceNotFound`，且指向该 ticket）：允许进入已确认的创建流程。
 - 403、401、订阅不存在、网络超时或其他错误：停止；这些错误不证明 ticket 不存在。
 
-在当前 Project 中按 subscription 和稳定 ticket 名称串行化提交，避免两个请求同时通过“不存在”检查后重复创建。使用平台已有请求锁，或当前项目持久存储上的进程间文件锁（如 `flock`），覆盖提交前读取、创建和提交后核验全过程；同项目所有会话必须使用同一锁路径。没有可靠锁时停在待提交并报告并发保护缺失，不能凭“当前只有一个任务”跳过。请求记录包含当前版本、确认状态和提交状态；确认不跨版本复用，恢复任务只读取原名称。锁和记录不要求另建执行环境。
+防重复以稳定 ticket 名称为准：ARM 在同一 subscription 下保证 ticket 资源名称唯一，同一名称最多对应一张工单。不使用、不等待项目级或跨会话锁，也不因缺少锁而停止提交；提交前读取、创建和提交后核验在选中凭据所在的同一次执行中完成，即使平台把该执行放到本轮临时计算机。并发会话对同一名称创建时，以提交后读取为准：内容与本次确认版本匹配则报告“已存在并核验”，不匹配则报告名称冲突，不覆盖、不换名重试。重复只会来自换名重提，因此确认版本绑定唯一名称，恢复和重试只使用原名称。请求记录包含当前版本、确认状态和提交状态；确认不跨版本复用。
 
 ## 技术、计费和订阅管理创建
 
@@ -191,13 +191,13 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 
 ### 参数错误证据与纠正
 
-创建调用的 stderr 必须先捕获到当前 Project 的私有临时文件（目录 `0700`、文件 `0600`），不要在工具输出中直接显示或使用 `--debug` 暴露完整请求。CLI 退出后保留退出码；提交进程释放该请求的文件锁后，用同一 Skill 的 helper 将脱敏证据合并到稳定名称对应的请求记录：
+创建调用的 stderr 必须先捕获到当前 Project 的私有临时文件（目录 `0700`、文件 `0600`），不要在工具输出中直接显示或使用 `--debug` 暴露完整请求。CLI 退出后保留退出码，再用同一 Skill 的 helper 将脱敏证据合并到稳定名称对应的请求记录：
 
 ```text
 python3 skills/azure-support-ticket/scripts/capture_azure_error.py --record <controlled-request-record.json> --error-file <private-stderr-file> --attempt-time <recorded-attempt-time>
 ```
 
-helper 只处理本地错误证据，不调用 Azure、不加载凭据、不创建或重试工单。它自行获取同一 `.json.lock` 文件锁，并校验 `attemptTime` 仍属于本次调用，避免旧错误覆盖新尝试；不要在持有该锁的进程内等待这个独立命令。成功持久化并回读 `lastError` 后清理原始 stderr 临时文件，异常时将原始文件保留在受控存储用于恢复，不复制到聊天或 Git。错误记录应包含 `code`、脱敏 `message`、`target`、嵌套 `details`（若服务提供）及适用的 request/correlation ID，而不是只保存 `InvalidParameterValue`。
+helper 只处理本地错误证据，不调用 Azure、不加载凭据、不创建或重试工单。它用记录旁的 `.json.lock` 保证本地写入原子性，并校验 `attemptTime` 仍属于本次调用，避免旧错误覆盖新尝试。成功持久化并回读 `lastError` 后清理原始 stderr 临时文件，异常时将原始文件保留在受控存储用于恢复，不复制到聊天或 Git。错误记录应包含 `code`、脱敏 `message`、`target`、嵌套 `details`（若服务提供）及适用的 request/correlation ID，而不是只保存 `InvalidParameterValue`。
 
 若历史记录只有错误码，先检查该请求既有的私有日志/响应证据；缺少详细信息时明确标记 `detailsMissing`，不能猜测时区、国家、语言或资源字段，也不能再创建一次仅为了获得错误。可在有效且用途匹配的 standing grant 下执行范围内的只读诊断；缺少该授权才请求所有者批准持续用途。
 
