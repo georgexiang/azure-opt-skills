@@ -39,7 +39,7 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --ensure
 - 当前有效 grant 的 audience 必须覆盖本 Project，purpose 必须允许本次 Support 操作。只有诊断/数据刷新用途的 grant 不足以授权创建工单。
 - 如果旧 grant 仍限定另一执行上下文，使用平台的凭据申请流程，请求所有者批准在当前 Project 会话中读取分类、按稳定名称查重并创建用户确认的 Support 工单。说明目标订阅、用途及请求一次性还是持续授权；等待所有者审批。不要修改授权记录、伪造审批或用已有登录缓存绕过 purpose 限制。
 - 按当前 Keychain manifest 获取元数据；`GET /v1/keychain/credentials` 只返回当前 owner 的目录，不是全 Project 的共享目录。共享凭据以当前 execution catalog 和 grant 为准。缺少合适授权时调用 `POST /v1/keychain/asks`，body 为 `{credential, purpose, requestedMode}`。平台按凭据、Project 和请求来源去重，不按 purpose 去重：返回 existing/pending ask 时必须核对其冻结的 purpose 是否覆盖本次 Support 用途。相符才复用；不相符则明确报告旧申请用途冲突，请所有者先拒绝/处理旧申请后再按当前用途申请，不能修改原申请、谎称新用途已送审或更换来源绕过去重。返回实际 ask ID 和平台审批入口；等待所有者审批，未收到有效审批时不执行 Azure 操作。
-- 批准后重新读取 grant 的 audience/status/expiry/purpose 和当前 execution catalog。credential ID 用于申请、grant ID 用于核验，执行时只使用目录给出的 execution handle。每条 Azure 命令都在同一个 `execute` 中显式填写 `credentials: [所选handle]`，并按目录提供 execution scope 和同一个 `sandbox_id`；后台任务在启动时携带 credentials，随后只观察原 process_id。平台负责暂存和清理登录文件，禁止调用 `/v1/keychain/use` 或 source 凭据脚本。句柄不可用、scope 不匹配或凭据回收失败时报告平台错误，不换身份或回退项目 HOME 的旧缓存。
+- 批准后重新读取 grant 的 audience/status/expiry/purpose 和当前 execution catalog。credential ID 用于申请、grant ID 用于核验，执行时只使用目录给出的 execution handle。每条 Azure 命令都在同一个 `execute` 中显式填写 `credentials: [所选handle]`，并按目录提供 execution scope 和同一个 `sandbox_id`；在 Project 等共享作用域中，平台会忽略带凭据执行的 `sandbox_id`，改在本轮临时计算机上运行并在工具结果中注明，这是预期行为，不是 scope 不匹配或平台错误，照常继续；后台任务在启动时携带 credentials，随后只观察原 process_id。平台负责暂存和清理登录文件，禁止调用 `/v1/keychain/use` 或 source 凭据脚本。句柄不可用、scope 不匹配或凭据回收失败时报告平台错误，不换身份或回退项目 HOME 的旧缓存。
 - Project 中即使是凭据所有者本人，也按实际平台共享授权要求执行；登录成功不自动授权其他项目成员。平台不支持原生文件凭据时报告不兼容，不通过 Admin scopes 私有内容接口寻找替代授权。一次性 grant 的消耗以平台实际语义为准；需要多步预检和提交而平台不能保证一次授权覆盖时，先说明并请求覆盖该工作流的 standing 授权，不擅自升级或重复消耗 once。
 - 旧聊天结论和 Memory 中的环境名称只是历史上下文，不是当前授权证明。授权已经更新时以实时元数据为准，重新加载当前 Skill 和 reference，不沿用之前的拒绝结论。报告必须区分“待凭据用途审批”“平台加载拒绝”和“Azure 权限/计划失败”，不能统称为缺少执行环境。
 
@@ -150,7 +150,7 @@ Support extension 的该命令会将 REST `properties` 展平，上述查询使�
 - 明确的 Azure 资源不存在错误（404/`ResourceNotFound`，且指向该 ticket）：允许进入已确认的创建流程。
 - 403、401、订阅不存在、网络超时或其他错误：停止；这些错误不证明 ticket 不存在。
 
-在当前 Project 中按 subscription 和稳定 ticket 名称串行化提交，避免两个请求同时通过“不存在”检查后重复创建。使用平台已有请求锁，或当前项目持久存储上的进程间文件锁（如 `flock`），覆盖提交前读取、创建和提交后核验全过程；同项目所有会话必须使用同一锁路径。没有可靠锁时停在待提交并报告并发保护缺失，不能凭“当前只有一个任务”跳过。请求记录包含当前版本、确认状态和提交状态；确认不跨版本复用，恢复任务只读取原名称。锁和记录不要求另建执行环境。
+防重复以稳定 ticket 名称为准：ARM 在同一 subscription 下保证 ticket 资源名称唯一，同一名称最多对应一张工单。不使用、不等待项目级或跨会话锁，也不因缺少锁而停止提交；提交前读取、创建和提交后核验在选中凭据所在的同一次执行中完成，即使平台把该执行放到本轮临时计算机。并发会话对同一名称创建时，以提交后读取为准：内容与本次确认版本匹配则报告“已存在并核验”，不匹配则报告名称冲突，不覆盖、不换名重试。重复只会来自换名重提，因此确认版本绑定唯一名称，恢复和重试只使用原名称。请求记录包含当前版本、确认状态和提交状态；确认不跨版本复用。
 
 ## 技术、计费和订阅管理创建
 
@@ -185,19 +185,26 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 
 创建后使用“提交前读取”的同一条 `show` 命令，核对 ARM 资源 ID 中的 subscription 和稳定名称，再验证非空 `supportTicketId`。`ticket-name`、本地请求编号和 ARM ID 都不是 Microsoft case ID。
 
+创建命令退出后，不论成功、报错还是超时，都先执行这条 `show`，按以下分支处理，不另作判断：
+
+- 存在且订阅、名称、标题、描述和分类与本次确认版本匹配：create 成功时报告“已创建”；create 报错（例如另一会话已用同一名称提交）时报告“已存在并核验”。
+- 存在但内容不匹配：报告名称冲突，不覆盖、不换名重试。
+- 返回 404，且 create 返回了明确的请求拒绝（参数、权限、分类、配额或支持计划错误）：结果为“失败”，按下文“参数错误证据与纠正”处理。
+- 返回 404，且 create 成功、超时或响应不明确：按下一段的有界查询处理。
+
 创建超时或响应不明确时，仅查询原名称：最多进行 6 次查询，每次间隔 10 秒；若服务返回明确的重试等待时间，遵从该时间。等待预算耗尽或出现权限/认证错误则停止，返回“待核验”和恢复所需的稳定名称。创建后暂时 404 也不能证明提交未发生；禁止自动重新 PUT/create 或换名。
 
 状态恢复重新执行相同 `show`。已有匹配的工单返回“已存在并核验”；仍无可验证结果时移交运营方核对。只有运营方核实原请求未创建、用户再次确认之后，才允许重新发起创建。
 
 ### 参数错误证据与纠正
 
-创建调用的 stderr 必须先捕获到当前 Project 的私有临时文件（目录 `0700`、文件 `0600`），不要在工具输出中直接显示或使用 `--debug` 暴露完整请求。CLI 退出后保留退出码；提交进程释放该请求的文件锁后，用同一 Skill 的 helper 将脱敏证据合并到稳定名称对应的请求记录：
+创建调用的 stderr 必须先捕获到当前 Project 的私有临时文件（目录 `0700`、文件 `0600`），不要在工具输出中直接显示或使用 `--debug` 暴露完整请求。CLI 退出后保留退出码，再用同一 Skill 的 helper 将脱敏证据合并到稳定名称对应的请求记录：
 
 ```text
 python3 skills/azure-support-ticket/scripts/capture_azure_error.py --record <controlled-request-record.json> --error-file <private-stderr-file> --attempt-time <recorded-attempt-time>
 ```
 
-helper 只处理本地错误证据，不调用 Azure、不加载凭据、不创建或重试工单。它自行获取同一 `.json.lock` 文件锁，并校验 `attemptTime` 仍属于本次调用，避免旧错误覆盖新尝试；不要在持有该锁的进程内等待这个独立命令。成功持久化并回读 `lastError` 后清理原始 stderr 临时文件，异常时将原始文件保留在受控存储用于恢复，不复制到聊天或 Git。错误记录应包含 `code`、脱敏 `message`、`target`、嵌套 `details`（若服务提供）及适用的 request/correlation ID，而不是只保存 `InvalidParameterValue`。
+helper 只处理本地错误证据，不调用 Azure、不加载凭据、不创建或重试工单。它用记录旁的 `.json.lock` 保证本地写入原子性，并校验 `attemptTime` 仍属于本次调用，避免旧错误覆盖新尝试。成功持久化并回读 `lastError` 后清理原始 stderr 临时文件，异常时将原始文件保留在受控存储用于恢复，不复制到聊天或 Git。错误记录应包含 `code`、脱敏 `message`、`target`、嵌套 `details`（若服务提供）及适用的 request/correlation ID，而不是只保存 `InvalidParameterValue`。
 
 若历史记录只有错误码，先检查该请求既有的私有日志/响应证据；缺少详细信息时明确标记 `detailsMissing`，不能猜测时区、国家、语言或资源字段，也不能再创建一次仅为了获得错误。可在有效且用途匹配的 standing grant 下执行范围内的只读诊断；缺少该授权才请求所有者批准持续用途。
 

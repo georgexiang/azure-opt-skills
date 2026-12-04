@@ -167,7 +167,6 @@ def extract_error(raw, record):
 
 
 def save_error(record_path, raw, attempt_time):
-    """Call after the submission process releases its request lock, not from inside it."""
     record_path = Path(record_path)
     lock_path = record_path.with_suffix(record_path.suffix + ".lock")
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)

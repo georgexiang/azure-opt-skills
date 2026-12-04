@@ -47,7 +47,10 @@ class SupportBundleTests(unittest.TestCase):
         reference = (ROOT / "azure-support-ticket/references/submission.md").read_text()
         self.assertIn("--tenant <tenant-uuid>", reference)
         self.assertIn("403、401", reference)
-        self.assertIn("串行化", reference)
+        self.assertIn("不使用、不等待项目级或跨会话锁", reference)
+        self.assertNotIn("同项目所有会话必须使用同一锁路径", reference)
+        self.assertIn("不论成功、报错还是超时，都先执行这条 `show`", reference)
+        self.assertIn("这是预期行为，不是 scope 不匹配或平台错误", reference)
         self.assertIn("shell=False", reference)
 
     def test_restricted_grant_requests_owner_approval_instead_of_environment_switch(
@@ -83,7 +86,6 @@ class SupportBundleTests(unittest.TestCase):
             "capture_azure_error.py",
             "lastError",
             "detailsMissing",
-            "释放",
             "ISO 3166-1 alpha-3",
             "这三个示例本身是有效格式",
         ):
