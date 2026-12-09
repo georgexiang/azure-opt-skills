@@ -2,7 +2,7 @@
 
 `scripts/watch.py` 由 cron 每 5 分钟执行一次：没有新情况时退出码为 0，不唤醒模型；有发现或采集失败时退出码为 1，输出 findings JSON 并唤醒 Agent。`az` 只通过同目录的 `azure_cli.sh --tools-home <tools-home>` 调用，用来取得令牌，同时保持持久工具目录与临时凭据 HOME 分离；令牌只在进程内使用，不输出。
 
-除 VM 外，同时巡检 NAT Gateway、ExpressRoute（线路与 ER 网关）、Application Gateway 和负载均衡；网络类指标规则默认影子运行，用 `--nat-alerts`、`--er-alerts`、`--agw-alerts`、`--lb-alerts` 分别开启唤醒。
+除 VM 外，同时巡检 NAT Gateway、ExpressRoute（线路与 ER 网关）、Application Gateway 和负载均衡；网络类指标规则默认影子运行，用 `--nat-alerts`、`--er-alerts`、`--agw-alerts`、`--lb-alerts` 分别开启唤醒。磁盘短时中断规则 `disk-stall` 同样默认影子运行，用 `--stall-alerts` 开启。
 
 默认巡检登录身份可读的**全部租户的全部已启用订阅**：
 - 租户来自 ARM `/tenants` 与 `az account list --all` 的并集；对每个租户用 `az account get-access-token --tenant` 分别取 ARM 和 Azure Monitor 令牌，再列出该租户的订阅。
@@ -24,7 +24,8 @@
 | `platform-event` | Resource Graph 中的 resource annotations | 非 Customer Initiated 的事件，开始于 `interval + health lag` 之内，如 Live Migration Failed、加速网络异常 | warning |
 | `disk-latency` | `OS Disk Latency`、按 LUN 拆分的 `Data Disk Latency`，1 分钟平均值 | 最近 `--window-minutes`（15）分钟中至少 `--sustain-minutes`（10）分钟超过 `--latency-ms`（20 ms），提前一个 interval 的同长窗口未达到该条件，且窗口中位数大于过去 `--baseline-days`（7）天小时均值中位数的 `--latency-ratio`（3）倍。基线缺失时不抑制。同时给出 `daysOverThreshold`（基线 7 天内有小时均值超过 `--latency-ms` 的天数）与 `wouldTrack`（≥ 3 天，loop 影子标记） | warning |
 | `disk-saturation` | OS 盘和数据盘的 IOPS、带宽 Consumed Percentage，按 LUN 拆分 | 与上一条相同的持续和"新发生"判断，阈值为 `--saturation-pct`（90%），不使用基线；并且**同一块盘、同一 LUN 的延迟中位数也超过 `--latency-ms`**，该延迟记在 `latencyMedian`。只跑满配额、延迟正常的盘是批处理等负载的常态，不报，只计入摘要行的 `saturated without latency` 和 `daily-summary` 的 `saturatedWithoutLatency` | warning |
-| `disk-burst` | 采集器自身 | 一轮里 `disk-latency` 与 `disk-saturation` 合计超过 `--disk-burst`（默认 20）时，合并为这一条：总数、按订阅/区域/规则的分组计数（前 10 组）、延迟最高的 5 块盘（`latencyMs`，饱和类附 `consumedPct`）。大批磁盘同时变慢通常是批处理负载或共同依赖，不逐块报告 | warning |
+| `disk-stall` | 与 `disk-latency` 相同的 1 分钟平均延迟，加上同盘 IOPS、带宽 Consumed Percentage；磁盘 SKU 来自 VM 的 `storageProfile` | 短暂中断：已稳定写入的最近一个 interval（截止于指标窗口末端之前 5 分钟）内，任意 1 分钟延迟 ≥ 阈值，并且同一分钟两项使用率都低于 50%（排除跑满导致的排队）。阈值按盘区分：Standard HDD（`Standard_LRS`）及未知 SKU 用 `--stall-hdd-ms`（1000 ms），SSD 类（`StandardSSD_*`、`Premium_*`、`PremiumV2_LRS`、`UltraSSD_LRS`）用 `--stall-ssd-ms`（500 ms）。同一台 VM 在此前 60 分钟内已出现过尖峰时不再报。按 VM 合并为一条：最慢的盘（`series`，OS 盘无此字段）、`sku`、`maxMs`、发生分钟 `at`、`consumedPct`、`limitMs`、`stalledMinutes`，多块盘时附 `stalledDisks`。不加 `--stall-alerts` 时只计入摘要行（例如 `disk: stall 2 (worst 2093.7)`），不唤醒 | warning |
+| `disk-burst` | 采集器自身 | 一轮里 `disk-latency`、`disk-saturation` 与 `disk-stall` 合计超过 `--disk-burst`（默认 20）时，合并为这一条：总数、按订阅/区域/规则的分组计数（前 10 组）、延迟最高的 5 块盘（`latencyMs`，饱和类附 `consumedPct`）。大批磁盘同时变慢通常是批处理负载或共同依赖，不逐块报告 | warning |
 | `nat-datapath` | NAT Gateway `DatapathAvailability`（Average） | 15 分钟中 ≥ 10 分钟低于 90（Microsoft 建议的告警线），且上一个 interval 的同长窗口未满足 | critical |
 | `nat-snat-failures` | NAT Gateway `SNATConnectionCount`（Total，`ConnectionState` = Failed） | 15 分钟中 ≥ 10 分钟每分钟失败连接超过 10，刚开始发生，且窗口中位数 > 自身 7 天每分钟基线的 3 倍（无基线时不抑制）。失败连接 > 0 通常意味着 SNAT 端口耗尽或连接数上限 | warning |
 | `nat-packet-drops` | NAT Gateway `PacketDropCount`（Total） | 同上，下限为每分钟 100 个丢包 | warning |
@@ -58,7 +59,9 @@
 
 单个租户或订阅看不到时，只计入摘要行的 `blind` 数量和 `daily-summary`，不会每 5 分钟唤醒一次。
 
-刻意忽略的情况：Unknown 状态（不能作为故障证据）；已停止或已释放 VM 的健康状态；Customer Initiated 事件；非运行中 VM 的磁盘规则。VM 未发布的指标，以及样本数不足的序列，只记入 `gaps`，不单独唤醒 Agent。
+刻意忽略的情况：Unknown 状态（不能作为故障证据）；已停止或已释放 VM 的健康状态；Customer Initiated 事件；非运行中 VM 的磁盘规则。VM 未发布的指标、样本数不足的序列，以及 VM 已挂载但没有返回任何指标序列的数据盘（`<vm> LUN <n>: no metric series`），只记入 `gaps`，不单独唤醒 Agent。
+
+按维度拆分的指标查询（例如 `LUN eq '*'`）显式请求最多 100 条序列。Azure Monitor 默认只返回 10 条，挂载超过 10 块数据盘的 VM 会漏掉多出来的盘。
 
 每条 finding 带有简短的 `episode` 键，同一事件在多次运行中保持不变，用于去重。
 
@@ -104,7 +107,7 @@ Azure 返回 429（ARM、Resource Graph、Resource Health 限流）或 529（指
 
 1. **去重与分组**：读取上一次 fire note，跳过其中已报告的 `episode`；结束前在 fire note 中只记本轮报告的 episode。不要建 checkpoint 文件，也不要上传 Files。输出带 `omitted` 时，按其中的数量和规则分布汇报，不要为补全而重跑脚本。把要报告的 findings 按订阅、区域、规则分组，同因的放在同一组。
 2. **先发事实**：有 critical（Unavailable 的 `health-onset` 或 `collector-error`）时，先发出 VM、状态、变化时间（UTC 和用户时区），再继续诊断并在同一线程补充。
-3. **顺序诊断，不要并发**：按组逐个诊断，不要为诊断启动 subagent，也不要并行执行带凭据的命令。同一个文件凭据被并发使用时，平台在命令结束写回刷新后的登录时会冲突，把整条命令判为失败（"Credential changed during execution"）。遇到这个错误时，重试一次该命令，不要换用其他凭据。 只对 `health-onset`、`platform-event` 做第 4 步的深度诊断；磁盘类（`disk-latency`、`disk-saturation`、`disk-burst`）不逐台诊断，直接按订阅、区域汇总数量，**按延迟从高到低**列出最严重的至多 5 块盘，表格列为：VM（计算机名）、LUN（数据盘插槽号，OS 盘标为 OS）、延迟中位数（ms）与 7 天基线、IOPS/带宽使用率（饱和类才有）。延迟取 `disk-latency` 的 `median`、`disk-saturation` 的 `latencyMedian`、`disk-burst` 的 `worst[].latencyMs`；不要按使用率或超阈值样本数排序，跑满的盘使用率都是 100%，排不出先后。一条消息发完，用户追问某块盘时再展开。
+3. **顺序诊断，不要并发**：按组逐个诊断，不要为诊断启动 subagent，也不要并行执行带凭据的命令。同一个文件凭据被并发使用时，平台在命令结束写回刷新后的登录时会冲突，把整条命令判为失败（"Credential changed during execution"）。遇到这个错误时，重试一次该命令，不要换用其他凭据。 只对 `health-onset`、`platform-event` 做第 4 步的深度诊断；磁盘类（`disk-latency`、`disk-saturation`、`disk-stall`、`disk-burst`）不逐台诊断，直接按订阅、区域汇总数量，**按延迟从高到低**列出最严重的至多 5 块盘，表格列为：VM（计算机名）、LUN（数据盘插槽号，OS 盘标为 OS）、延迟中位数（ms）与 7 天基线、IOPS/带宽使用率（饱和类才有）。延迟取 `disk-latency` 的 `median`、`disk-saturation` 的 `latencyMedian`、`disk-stall` 的 `maxMs`（注明这是单分钟峰值、发生在 `at`，并写出 `sku`）、`disk-burst` 的 `worst[].latencyMs`；不要按使用率或超阈值样本数排序，跑满的盘使用率都是 100%，排不出先后。一条消息发完，用户追问某块盘时再展开。
 4. **只读诊断**（按 `vm-diagnostics.md`、`health-and-lookup.md`、`vm-performance-patterns.md` 执行）：
    - 先确认当前状态：重新读取 VM 当前的 Resource Health；如果已恢复为 Available，说明该事件已恢复。需要说明持续了多久时，用 Resource Health 历史（`availabilityStatuses` 列表）确定真实开始时间，不要用 Resource Graph 的 `occurredTime`。
    - 关联分析：同资源组或同区域本次有 finding 的其他 VM、该区域的 Service Health、最近 24 小时的 Activity Log 变更。多台 VM 同时降级，更可能是共同依赖的问题，而不是各自宿主机的问题。

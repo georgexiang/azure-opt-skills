@@ -197,7 +197,7 @@ Web UI 的直接创建表单仅支持 `name`、`description`、`body` 与 `scope
 - `azure-ops/references/health-and-lookup.md`：Resource Health、Service Health 与主机名查找工作流。
 - `azure-ops/references/support-case.md`：Support 分类查询、工单草稿与外部提交流程指引。
 - `azure-ops/scripts/install_azure_cli.sh`：在当前 Scope 的持久化 `$HOME` 中安装固定版本 Azure CLI。
-- `azure-ops/scripts/watch.py`：cron 主动巡检，默认覆盖登录身份可读的全部租户和全部订阅，只读读取 Resource Graph 与 Azure Monitor（批量指标接口），发现 VM 降级、平台事件、磁盘延迟/饱和后唤醒 Agent；规则与启用流程见 `azure-ops/references/watch.md`。
+- `azure-ops/scripts/watch.py`：cron 主动巡检，默认覆盖登录身份可读的全部租户和全部订阅，只读读取 Resource Graph 与 Azure Monitor（批量指标接口），发现 VM 降级、平台事件、磁盘延迟/饱和/短时中断后唤醒 Agent；规则与启用流程见 `azure-ops/references/watch.md`。
 - `azure-ops/scripts/azure_cli.sh`：固定版本 Azure CLI 的统一入口，定位持久工具目录与本次暂存的登录，不做命令过滤。
 - `azure-ops/tests/`：行为用例与巡检脚本单元测试。
 
