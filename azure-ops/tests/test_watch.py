@@ -86,7 +86,8 @@ class FakeArm(BaseHTTPRequestHandler):
         return next(t for t, subs in self.world["tenants"].items() if sub in subs)
 
     def series(self, resource: str, names: list[str], luns: list[Any], start: datetime,
-               end: datetime, hourly: bool, dim: Any = "lun", step: timedelta | None = None) -> list[dict[str, Any]]:
+               end: datetime, hourly: bool, dim: Any = "lun", step: timedelta | None = None,
+               top: int | None = None) -> list[dict[str, Any]]:
         value = []
         for name in names:
             series = []
@@ -103,6 +104,7 @@ class FakeArm(BaseHTTPRequestHandler):
                         v = spec.get("hourly", base)
                     else:
                         v = spec.get("recent", base) if index < spec.get("recentMinutes", 0) else base
+                        v = spec.get("minutesAgo", {}).get(index, v)
                     points.append({"timeStamp": iso(moment), "average": v, "total": v, "maximum": v})
                     moment -= step or (timedelta(hours=1) if hourly else timedelta(minutes=1))
                     index += 1
@@ -112,7 +114,7 @@ class FakeArm(BaseHTTPRequestHandler):
                 else:
                     meta = [{"name": {"value": dim}, "value": lun}] if lun else []
                 series.append({"metadatavalues": meta, "data": list(reversed(points))})
-            value.append({"name": {"value": name}, "timeseries": series})
+            value.append({"name": {"value": name}, "timeseries": series[:top] if top else series})
         return value
 
     def history(self, path: str) -> None:
@@ -169,7 +171,7 @@ class FakeArm(BaseHTTPRequestHandler):
         step = timedelta(minutes=1) if params.get("interval") == "PT1M" else None
         self.world.setdefault("hourly", []).append((resource, params["metricnames"], params["interval"]))
         self.reply(200, {"value": self.series(resource, params["metricnames"].split(","), luns, start, end,
-                                              step is None, dims, step)})
+                                              step is None, dims, step, top_of(params, flt))})
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -190,6 +192,8 @@ class FakeArm(BaseHTTPRequestHandler):
                 rows = [n for n in self.world.get("nats", []) if n["subscriptionId"] in subs]
             elif "applicationgateways" in query and query.startswith("Resources"):
                 rows = [n for n in self.world.get("net", []) if n["subscriptionId"] in subs]
+            elif "mv-expand" in query:
+                rows = [d for d in self.world.get("dataDisks", []) if d["id"].split("/")[2] in subs]
             elif query.startswith("Resources"):
                 rows = [v for v in self.world["vms"] if v["subscriptionId"] in subs]
             else:
@@ -211,7 +215,8 @@ class FakeArm(BaseHTTPRequestHandler):
         self.world.setdefault("namespaces", []).append(params["metricnamespace"])
         self.world.setdefault("batch_intervals", []).append(params["interval"])
         values = [
-            {"resourceid": rid, "value": self.series(rid.lower(), names, luns, start, end, False, dim, step)}
+            {"resourceid": rid, "value": self.series(rid.lower(), names, luns, start, end, False, dim, step,
+                                                     top_of(params, params.get("filter")))}
             for rid in body["resourceids"]
         ]
         self.reply(200, {"values": values})
@@ -224,11 +229,16 @@ DIM_VALUES = {
 }
 
 
+def top_of(params: dict[str, str], flt: str | None) -> int | None:
+    return int(params.get("top", 10)) if flt else None
+
+
 def split_dims(flt: str | None) -> tuple[Any, list[Any]]:
     if not flt:
         return "lun", [""]
     dims = [part.split(" eq ")[0].strip() for part in flt.split(" and ")]
-    values = [DIM_VALUES[d.lower()] for d in dims]
+    values = [FakeArm.world.get("luns", DIM_VALUES["lun"]) if d.lower() == "lun" else DIM_VALUES[d.lower()]
+              for d in dims]
     if len(dims) == 1:
         return ("lun" if dims[0] == "LUN" else dims[0]), values[0]
     combos: list[Any] = [()]
@@ -711,6 +721,91 @@ class WatchTests(unittest.TestCase):
         observed = {f["resource"]["name"]: f["observed"] for f in body["findings"]}
         self.assertEqual((observed["vm-a"]["daysOverThreshold"], observed["vm-a"]["wouldTrack"]), (3, True))
         self.assertEqual((observed["vm-b"]["daysOverThreshold"], observed["vm-b"]["wouldTrack"]), (0, False))
+
+    def disks(self, vid: str, skus: dict[str, str], os_sku: str = "Premium_LRS") -> None:
+        self.world["vms"].append({**vm(vid), "osSku": os_sku})
+        self.world.setdefault("dataDisks", []).append(
+            {"id": vid, "disks": [f"{lun}:{sku}" for lun, sku in skus.items()]}
+        )
+
+    def test_disks_beyond_the_tenth_lun_are_watched(self) -> None:
+        self.world["luns"] = [str(i) for i in range(13)]
+        self.disks(VM_A, {str(i): "Standard_LRS" for i in range(13)})
+        self.world["metrics"] = {
+            f"{VM_A}|Data Disk Latency|12": {"base": 2.0, "recent": 300.0, "recentMinutes": 12, "hourly": 2.0},
+        }
+        code, body, _, _ = self.watch()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rules(body), [("disk-latency", "vm-a")])
+        assert body is not None
+        self.assertEqual(body["findings"][0]["observed"]["series"], "LUN 12")
+
+    def test_attached_lun_without_metrics_is_a_gap(self) -> None:
+        self.disks(VM_A, {"0": "Premium_LRS", "1": "Premium_LRS", "5": "Standard_LRS"})
+        code, _, summary, _ = self.watch()
+        self.assertEqual(code, 0, summary)
+        self.assertIn("1 gap(s)", summary)
+
+    def test_brief_stall_is_counted_in_shadow_without_waking(self) -> None:
+        self.disks(VM_A, {"0": "Standard_LRS", "1": "Standard_LRS"})
+        self.world["metrics"] = {
+            f"{VM_A}|Data Disk Latency|1": {"base": 60.0, "minutesAgo": {6: 2093.7}},
+            f"{VM_A}|Data Disk IOPS Consumed Percentage|1": {"base": 7.0},
+        }
+        code, body, summary, _ = self.watch()
+        self.assertEqual((code, body), (0, None), summary)
+        self.assertIn("disk: stall 1 (worst 2093.7)", summary)
+
+    def test_stall_alerts_use_separate_hdd_and_ssd_limits_and_skip_throttling(self) -> None:
+        vm_c = vm_id(SUB, "vm-c")
+        self.disks(VM_A, {"0": "Standard_LRS"})
+        self.disks(VM_B, {"0": "Premium_LRS"})
+        self.disks(vm_c, {"0": "Premium_LRS"})
+        spike = {"base": 2.0, "minutesAgo": {7: 800.0}}
+        self.world["metrics"] = {
+            f"{VM_A}|Data Disk Latency|0": spike,
+            f"{VM_B}|Data Disk Latency|0": spike,
+            f"{vm_c}|Data Disk Latency|0": spike,
+            f"{vm_c}|Data Disk IOPS Consumed Percentage|0": {"base": 20.0, "minutesAgo": {7: 99.0}},
+        }
+        code, body, _, _ = self.watch("--stall-alerts")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rules(body), [("disk-stall", "vm-b")])
+        assert body is not None
+        observed = body["findings"][0]["observed"]
+        self.assertEqual(
+            {k: observed[k] for k in ("series", "sku", "maxMs", "limitMs", "stalledMinutes")},
+            {"series": "LUN 0", "sku": "Premium_LRS", "maxMs": 800.0, "limitMs": 500.0, "stalledMinutes": 1},
+        )
+
+    def test_stall_on_an_hdd_os_disk_uses_the_hdd_limit(self) -> None:
+        self.disks(VM_A, {}, os_sku="Standard_LRS")
+        self.disks(VM_B, {}, os_sku="StandardSSD_LRS")
+        spike = {"base": 2.0, "minutesAgo": {5: 900.0}}
+        self.world["metrics"] = {f"{VM_A}|OS Disk Latency|": spike, f"{VM_B}|OS Disk Latency|": spike}
+        code, body, _, _ = self.watch("--stall-alerts")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rules(body), [("disk-stall", "vm-b")])
+        assert body is not None
+        self.assertNotIn("series", body["findings"][0]["observed"])
+
+    def test_stall_is_read_only_once_its_minute_has_settled(self) -> None:
+        self.disks(VM_A, {"0": "Standard_LRS"})
+        self.world["metrics"] = {f"{VM_A}|Data Disk Latency|0": {"base": 50.0, "minutesAgo": {1: 2500.0}}}
+        code, body, summary, _ = self.watch("--stall-alerts")
+        self.assertEqual((code, body), (0, None), summary)
+
+    def test_vm_that_stalled_within_the_hour_is_not_reported_again(self) -> None:
+        self.disks(VM_A, {"0": "Standard_LRS", "1": "Standard_LRS"})
+        self.disks(VM_B, {"0": "Standard_LRS"})
+        self.world["metrics"] = {
+            f"{VM_A}|Data Disk Latency|0": {"base": 50.0, "minutesAgo": {50: 1500.0}},
+            f"{VM_A}|Data Disk Latency|1": {"base": 50.0, "minutesAgo": {6: 1800.0, 7: 1200.0}},
+            f"{VM_B}|Data Disk Latency|0": {"base": 50.0, "minutesAgo": {8: 1300.0}},
+        }
+        code, body, _, _ = self.watch("--stall-alerts")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.rules(body), [("disk-stall", "vm-b")])
 
     def nat(self, name: str) -> str:
         nid = f"/subscriptions/{SUB}/resourcegroups/{RG}/providers/microsoft.network/natgateways/{name}"

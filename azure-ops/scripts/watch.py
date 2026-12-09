@@ -50,6 +50,11 @@ THROTTLE_STATUSES = {429, 529}
 THROTTLE_RETRIES = 3
 THROTTLE_MAX_WAIT = 20.0
 HEALTH_HISTORY_WORKERS = 4
+METRIC_TOP = 100
+STALL_COOLDOWN = timedelta(minutes=60)
+STALL_SETTLE = timedelta(minutes=5)
+STALL_CONSUMED_PCT = 50.0
+HDD_SKUS = {"standard_lrs"}
 UNHEALTHY = {"Degraded": "warning", "Unavailable": "critical"}
 STOPPED = {"PowerState/deallocated", "PowerState/deallocating", "PowerState/stopped"}
 HEALTH_HISTORY_API = "2022-10-01"
@@ -70,7 +75,15 @@ VM_QUERY = """Resources
 | where type =~ 'microsoft.compute/virtualmachines'
 | project id = tolower(id), name, subscriptionId, resourceGroup, location,
   computerName = tostring(properties.osProfile.computerName),
-  powerState = tostring(properties.extended.instanceView.powerState.code)"""
+  powerState = tostring(properties.extended.instanceView.powerState.code),
+  osSku = tostring(properties.storageProfile.osDisk.managedDisk.storageAccountType)"""
+
+DATA_DISK_QUERY = """Resources
+| where type =~ 'microsoft.compute/virtualmachines'
+| mv-expand d = properties.storageProfile.dataDisks limit 64
+| where isnotnull(d.lun)
+| summarize disks = make_list(strcat(tostring(d.lun), ':', tostring(d.managedDisk.storageAccountType)))
+    by id = tolower(id)"""
 
 HEALTH_KINDS = {
     "microsoft.compute/virtualmachines": None,
@@ -193,6 +206,9 @@ class Config:
     workers: int
     deadline_seconds: float
     disk_burst: int
+    stall_hdd_ms: float
+    stall_ssd_ms: float
+    stall_alerts: bool
     nat_alerts: bool
     er_alerts: bool
     agw_alerts: bool
@@ -465,6 +481,7 @@ class Azure:
         }
         if filter_expr:
             query["filter"] = filter_expr
+            query["top"] = str(METRIC_TOP)
         base = self.cfg.metrics_endpoint.format(region=region).rstrip("/")
         url = (
             f"{base}/subscriptions/{subscription}/metrics:getBatch?"
@@ -493,6 +510,7 @@ class Azure:
         }
         if filter_expr:
             query["$filter"] = filter_expr
+            query["top"] = str(METRIC_TOP)
         url = (
             f"{self.arm}{resource}/providers/Microsoft.Insights/metrics?"
             f"{urllib.parse.urlencode(query)}"
@@ -859,7 +877,10 @@ def hourly_values(
     ]
 
 
-ALERT_FLAGS = {"nat": "nat_alerts", "er": "er_alerts", "agw": "agw_alerts", "lb": "lb_alerts"}
+ALERT_FLAGS = {
+    "disk": "stall_alerts", "nat": "nat_alerts", "er": "er_alerts", "agw": "agw_alerts",
+    "lb": "lb_alerts",
+}
 LOWER_IS_WORSE = {
     "nat-datapath", "er-bgp", "er-arp", "er-maintenance", "er-routes", "agw-pool-down",
     "lb-datapath", "lb-backend",
@@ -1311,7 +1332,7 @@ def check_disks(
     vms: dict[str, dict[str, Any]], report: Report,
 ) -> None:
     end = now - cfg.metric_lag
-    start = end - cfg.interval - timedelta(minutes=cfg.window + 5)
+    start = end - cfg.interval - max(timedelta(minutes=cfg.window + 5), STALL_SETTLE + STALL_COOLDOWN)
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for vm in vms.values():
         if vm.get("powerState") == "PowerState/running":
@@ -1333,6 +1354,7 @@ def check_disks(
             ),
             jobs,
         ))
+    stalls: dict[str, dict[str, Any]] = {}
     for (tenant, _, _, members, split, checks), found in zip(jobs, results):
         for vm in members:
             disks: dict[str, dict[str, dict[datetime, float]]] = defaultdict(dict)
@@ -1343,7 +1365,12 @@ def check_disks(
                 for label, points in series_of(metric, split):
                     report.series += 1
                     disks[label][name] = points
+            if split and disks and vm.get("dataSkus") is not None:
+                seen = {label.split(" ", 1)[-1] for label in disks}
+                for lun in sorted(set(vm["dataSkus"]) - seen, key=lambda x: int(x) if x.isdigit() else 0):
+                    report.gaps.append(f"{vm['name']} LUN {lun}: no metric series")
             for label, metrics in disks.items():
+                track_stall(cfg, end, vm, split, label, metrics, checks, stalls)
                 latency = [
                     v for n, pts in metrics.items() if checks[n] is LATENCY
                     for v in window_values(pts, end, cfg.window)
@@ -1366,6 +1393,67 @@ def check_disks(
                         azure, cfg, tenant, now, end, vm, name, split, label, points, check,
                         limit, report, extra,
                     )
+    report_stalls(cfg, end, stalls, report)
+
+
+def disk_sku(vm: dict[str, Any], label: str) -> str:
+    if not label:
+        return str(vm.get("osSku") or "")
+    return str((vm.get("dataSkus") or {}).get(label.split(" ", 1)[-1]) or "")
+
+
+def stall_minutes(
+    metrics: dict[str, dict[datetime, float]], checks: dict[str, Check], limit: float,
+    since: datetime, until: datetime,
+) -> list[tuple[datetime, float, float | None]]:
+    latency = next((pts for n, pts in metrics.items() if checks[n] is LATENCY), {})
+    consumed = [pts for n, pts in metrics.items() if checks[n] is SATURATION]
+    out = []
+    for moment, value in sorted(latency.items()):
+        if since < moment <= until and value >= limit:
+            used = max((pts[moment] for pts in consumed if moment in pts), default=None)
+            if used is None or used < STALL_CONSUMED_PCT:
+                out.append((moment, value, used))
+    return out
+
+
+def track_stall(
+    cfg: Config, end: datetime, vm: dict[str, Any], split: str | None, label: str,
+    metrics: dict[str, dict[datetime, float]], checks: dict[str, Check],
+    stalls: dict[str, dict[str, Any]],
+) -> None:
+    sku = disk_sku(vm, label)
+    limit = cfg.stall_ssd_ms if sku and sku.lower() not in HDD_SKUS else cfg.stall_hdd_ms
+    settled = end - STALL_SETTLE
+    recent = settled - cfg.interval
+    entry = stalls.setdefault(vm["id"], {"vm": vm, "current": [], "earlier": False})
+    if stall_minutes(metrics, checks, limit, recent - STALL_COOLDOWN, recent):
+        entry["earlier"] = True
+    name = next((n for n in metrics if checks[n] is LATENCY), None)
+    for moment, value, used in stall_minutes(metrics, checks, limit, recent, settled):
+        entry["current"].append({
+            "metric": name, "series": label or None, "sku": sku or None, "at": moment,
+            "latencyMs": value, "consumedPct": used, "limit": limit,
+        })
+
+
+def report_stalls(cfg: Config, end: datetime, stalls: dict[str, dict[str, Any]], report: Report) -> None:
+    for entry in stalls.values():
+        if not entry["current"] or entry["earlier"]:
+            continue
+        worst = max(entry["current"], key=lambda hit: hit["latencyMs"])
+        disks = sorted({hit["series"] or "OS" for hit in entry["current"]})
+        metric_finding(cfg, report, "disk-stall", "warning", vm_ref(entry["vm"]), end, {
+            "metric": worst["metric"],
+            "series": worst["series"],
+            "sku": worst["sku"],
+            "maxMs": round(worst["latencyMs"], 2),
+            "at": iso(worst["at"]),
+            "consumedPct": None if worst["consumedPct"] is None else round(worst["consumedPct"], 1),
+            "limitMs": worst["limit"],
+            "stalledMinutes": len({hit["at"] for hit in entry["current"]}),
+            "stalledDisks": disks if len(disks) > 1 else None,
+        }, worst["latencyMs"])
 
 
 def evaluate_series(
@@ -1471,13 +1559,15 @@ def short_finding(finding: dict[str, Any]) -> dict[str, Any]:
     return dict(compact(out))
 
 
-DISK_RULES = ("disk-latency", "disk-saturation")
+DISK_RULES = ("disk-latency", "disk-saturation", "disk-stall")
 
 
 def disk_latency(finding: dict[str, Any]) -> float:
     observed = finding.get("observed") or {}
     if finding.get("rule") == "disk-latency":
         return float(observed.get("median") or 0)
+    if finding.get("rule") == "disk-stall":
+        return float(observed.get("maxMs") or 0)
     return float(observed.get("latencyMedian") or 0)
 
 
@@ -1579,6 +1669,13 @@ def collect(cfg: Config, now: datetime, report: Report) -> None:
                 vm["tenantId"] = tenant.id
                 if in_scope(cfg, vm):
                     vms[str(vm["id"]).lower()] = vm
+            if not cfg.summary_only:
+                for row in azure.graph(tenant, DATA_DISK_QUERY):
+                    owner = vms.get(str(row.get("id", "")).lower())
+                    if owner is not None:
+                        owner["dataSkus"] = dict(
+                            str(d).split(":", 1) for d in row.get("disks") or [] if ":" in str(d)
+                        )
             for nat in azure.graph(tenant, NAT_QUERY):
                 nat["tenantId"] = tenant.id
                 if in_scope(cfg, nat):
@@ -1678,7 +1775,7 @@ def render(now: datetime, cfg: Config, report: Report, elapsed: float) -> str:
         f"{report.tenants} tenant(s), {report.subscriptions} subscription(s), "
         f"{len(report.blind)} blind; {report.vms} VM(s), {report.running} running, "
         f"{len(report.unhealthy)} not Available, {report.series} disk series, "
-        f"{report.saturated} saturated without latency, "
+        f"{report.saturated} saturated without latency, {shadow_text(report, 'disk')}, "
         f"{report.nats} NAT gateway(s) ({shadow_text(report, 'nat')}), "
         f"{report.network['expressRouteCircuit']} ER circuit(s) and "
         f"{report.network['expressRouteGateway']} ER gateway(s) ({shadow_text(report, 'er')}), "
@@ -1733,6 +1830,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--deadline-seconds", type=float, default=100.0)
     parser.add_argument("--disk-burst", type=int, default=20)
+    parser.add_argument("--stall-hdd-ms", type=float, default=1000.0)
+    parser.add_argument("--stall-ssd-ms", type=float, default=500.0)
+    parser.add_argument("--stall-alerts", action="store_true")
     parser.add_argument("--nat-alerts", action="store_true")
     parser.add_argument("--er-alerts", action="store_true")
     parser.add_argument("--agw-alerts", action="store_true")
@@ -1761,6 +1861,9 @@ def main(argv: list[str] | None = None) -> int:
         workers=args.workers,
         deadline_seconds=args.deadline_seconds,
         disk_burst=args.disk_burst,
+        stall_hdd_ms=args.stall_hdd_ms,
+        stall_ssd_ms=args.stall_ssd_ms,
+        stall_alerts=args.stall_alerts,
         nat_alerts=args.nat_alerts,
         er_alerts=args.er_alerts,
         agw_alerts=args.agw_alerts,
