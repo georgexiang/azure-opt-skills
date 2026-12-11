@@ -24,35 +24,37 @@ requiredCapabilities:
 - 直接使用当前 Project 会话可用且获授权使用的 Azure 凭据；普通项目 Sandbox 可执行提交。执行资格取决于凭据、目标权限和本次确认，而不是环境名称、attachment 或单独执行器的存在。
 - 共享授权的 audience 是 Project 而非某位申请人。长期用途覆盖项目成员提交时，任何有权进入该 Project 的成员均可复用同一有效 standing grant；不要求其本人有 Azure 登录、拥有该凭据，或 Azure 账号名与聊天姓名一致。Azure 中执行操作的是选中的共享身份，不因此证明聊天用户个人的 Azure RBAC。遵循 reference 中的身份选择规则，不跨项目复用。
 - 执行身份在目标订阅上需要 `Microsoft.Support/supportTickets/write`，通常使用 `Support Request Contributor` 或经过审核的最小权限自定义角色。已有身份具备该权限即可，无需换身份或授予资源 `Contributor` / `Owner`。角色配置由运营方完成，Skill 不执行角色分配。
-- 仅使用当前 Project 已有或经平台授权提供给该 Project 的凭据，不搜索或复制其他 Project、Personal scope 的 token/cache。不把只读的共享诊断身份升级或转换为写入身份。
+- 仅使用宿主 Credentials 段列出的凭据，不搜索或复制其他 Project、Personal scope 的 token/cache。身份能否创建工单只由 Azure RBAC 决定，按 reference 的权限检查核验；不修改 RBAC。
 - 本 Skill 通过 Azure CLI 直接执行 reference 列出的认证、上下文读取、服务和分类读取、本次 ticket 的读取和创建；`azure-ops` 仍只用于只读诊断。平台的工具、出网、凭据授权和目标限制仍然有效；真实被拒绝时报告具体限制，不绕过。
 - 更新、关闭工单、发送后续通信和修改 Azure 资源不在本 Skill 范围内。
 - 用户明确要求提交仍需复核完整内容；诊断请求、草稿请求和历史确认均不构成本次写入授权。
 
 ## 工作流
 
-### 1. 发现身份、展示范围并选择目标
+### 1. 默认使用 Project 共享凭据并锁定目标订阅
 
-先完整阅读 [提交命令与恢复流程](references/submission.md)，不带 credentials 检查/修复本 Project 的工具安装，记录实际 Skill 绝对路径、持久 `<tools-home>` 和同一个 `sandbox_id`。所有 Azure 操作通过本 bundle 的 `scripts/azure_cli.sh --tools-home <tools-home>`，每条命令显式选择原生 `execute.credentials` 文件句柄；工具路径保持持久，认证 HOME 由平台隔离。工具安装不授予 Azure 权限，不索取聊天中的密码、令牌或证书。
+先完整阅读 [提交命令与恢复流程](references/submission.md)，不带 credentials 检查/修复本 Project 的工具安装，记录实际 Skill 绝对路径和持久 `<tools-home>`。所有 Azure 操作通过本 bundle 的 `scripts/azure_cli.sh --tools-home <tools-home>`，每条命令显式选择原生 `execute.credentials` 文件句柄；工具路径保持持久，认证 HOME 由平台隔离。不索取聊天中的密码、令牌或证书。
 
-这是多租户、多订阅 Project。区分聊天请求者、凭据所有者和 Azure 执行身份；按当前平台 Credentials manifest、有效 grant 和目标选择文件 execution handle，不按聊天姓名过滤。用户最新选择共享身份时，不沿用旧个人身份测试条件，仍如实展示选中身份。Memory 只提供候选 tenant/subscription、label 和 handle，每次重新核对当前目录与授权；没有 memory 也检查可用句柄，不使用 resident cache 或历史 `AZURE_CONFIG_DIR`。按 reference 核验 grant 的 audience/status/expiry/purpose：诊断或数据刷新用途不能授权 Support 提交；缺少授权才申请，已有匹配授权不为每个成员重复申请。持续用途请求 `standing` 并核验实际模式和长期用途。平台没有原生文件凭据能力时报告不兼容，不调用旧凭据加载接口或 Admin scopes 私有读取接口。
+**默认身份。** 直接使用宿主 `## Credentials` 段中的 Project 共享 Azure handle，不先询问用户，不读取 `/v1/keychain/*` 接口，不比对 grant 的 purpose 文字。Credentials 段列出的 handle 已由平台授权在本对话使用；共享凭据默认具备本项目订阅的 Support 提交权限（运营方为其配置 `Support Request Contributor` 或等效角色）。只有一个共享 Azure handle 时直接选用；有多个时按 Project memory 的 tenant/subscription 映射选择，仍不确定时逐个探测，第一个能访问目标订阅的就是执行身份。用户明确要求使用其本人 Azure 账号时才改用个人身份。同一对话中的只读查询（例如按主机名查资源 ID）也使用这个 handle，不另找其他凭据。
 
-按 reference 逐个核验候选 profile，汇总当前 Project 实际可访问的 tenant 和 subscription。开始分类或提交前向用户展示：
+**目标订阅。** 用户给出 subscription ID 时只精确匹配；只给名称时唯一匹配直接使用，多个匹配让用户选择；未给目标且共享身份只能访问一个 Enabled 订阅时直接使用并告知，否则列出可访问订阅让用户选择。不得用当前默认订阅替代用户目标。只支持 `AzureCloud` 公有云、订阅内工单；其他云和 CSP 跨租户代提交移交相应批准流程。
 
-- tenant ID；
-- subscription 名称、ID、状态和 cloud；
-- profile label 或来源；
-- 明确标记的本次选中项。
+**探测。** 在带该 handle 的一次执行中运行 reference 的 `account show --subscription <目标>` 和目标订阅 ARM GET，确认 tenant、subscription、`Enabled` 和 `AzureCloud` 与目标一致；平台若配置了目标允许列表也必须满足。探测成功即继续，不预先读取有效权限、deny assignment 或 provider 注册状态，这些只在下文“权限不存在或不足”时检查。用一行告诉用户所用身份和订阅即可，例如“使用项目共享凭据 <label>（<账号>）提交到 <订阅名>”；同一对话中目标和身份未变时不重复探测、不重复列清单。
 
-用户给出 subscription ID 时只允许精确匹配；只给名称而存在多个匹配时要求选择；未给目标时让用户从已核验列表中选择。不得因当前默认订阅可用而替代用户目标，也不得把登录成功等同于拥有 Support 写权限。
+**权限不存在或不足时，才检查权限并询问用户。** 以下任一情况视为权限问题：
 
-没有匹配登录、认证失效或用户明确要求重登时，完整读取宿主 `interactive-login`，按 reference 在全新临时 HOME 执行显式 `--tenant <tenant-uuid>` 的 device-code 登录，再用其保存脚本取得 execution handle；不要注销或覆盖项目共享缓存，不因旧 `account show` 成功而拒绝隔离重登。新登录不自动共享给 Project，保存后重新核验用途授权并显式选择句柄。固定目标 subscription，核验账号元数据及实际 ARM GET，重新展示清单和选中项；不以账号元数据代替认证/写权限验证。非敏感 memory 映射必须回读确认 Project scope，不能保存临时认证路径或宣称会自动选择。
+- Credentials 段没有 Azure handle，或所有 handle 都无法访问目标订阅；
+- 探测、分类读取或创建返回 401/403、`AuthorizationFailed`、`AADSTS` 认证失效，或 `Microsoft.Support` 未注册。
 
-使用 reference 中的 `account show` 命令读取选中订阅，返回的 tenant、subscription、cloud 和状态必须与用户目标一致；平台若提供目标允许列表，也必须满足它，配置缺失或非法时按平台契约停止，全部未配置时不凭空要求允许列表。任一已配置限制不满足就停止。只支持 `AzureCloud` 公有云、订阅内工单；其他云和 CSP 跨租户代提交移交相应批准流程。核验 Support extension、`Microsoft.Support` provider、服务目录以及身份返回的 `Microsoft.Support/supportTickets/write` 权限；无法读取祖先 deny 时标为未知，不能伪装成通过。
+此时按 reference 的“权限诊断”用同一 handle 一次性读取有效权限、deny assignment 和 provider 状态，用一句话说明缺什么（例如“共享身份在该订阅缺少 `Microsoft.Support/supportTickets/write`”或“共享登录已失效”），再让用户选择下一步并等待回复：
 
-技术支持通常需要有效支持计划；计费和订阅管理等请求也受 Azure 的权限及资格规则约束。遇到计划、权限或服务可用性错误，报告具体阻塞原因，不自动扩大权限或降级严重程度。
+1. 使用其本人 Azure 账号登录（按 reference 的 `interactive-login` 流程）；
+2. 改用 Credentials 段中的其他 handle（列出 label）；
+3. 请运营方为共享身份补齐角色或重新登录后重试。
 
-完成条件：当前 Project 的凭据来源及 Support 授权用途已确认（待审批时先停止并给出审批入口）；可访问清单和选中项已展示；选中 profile 的 tenant/subscription/cloud/state、Support 工具和可读取权限已核验；缺失或未知项已显式列出。
+不自动发起登录、不循环申请凭据授权、不向其他成员索取凭据、不自行扩大 RBAC。用户选定后只重做失败的那一步；已确认的工单内容不作废，身份或目标变化时在复核中标出变化并重新确认。支持计划、配额、分类或服务可用性错误不是凭据问题，直接报告具体原因，不降级严重程度。
+
+完成条件：已选定共享（或用户指定的）handle，目标订阅探测成功，并已告知用户所用身份和订阅。
 
 ### 2. 收集内容并解析分类
 
@@ -81,9 +83,9 @@ requiredCapabilities:
 
 生成唯一且符合 CLI/API 要求的 `ticket-name`，用作本次请求的稳定资源名称；它不是 Microsoft 生成的 case ID。重试和状态恢复必须复用这个名称。
 
-再次展示当前 Project 可访问的 tenant/subscription 清单并突出本次选中项；清单与步骤 1 不一致时停止并重新选择。随后展示：选中 profile label、目标 tenant/subscription、工单资源名称、服务和分类显示名及 ID、完整标题/描述、严重程度、全部联系方式、技术资源或配额详情、诊断授权及 24×7 选项。明确告知内容和联系人资料将发送给 Microsoft Support。
+复核内容包括：所用身份（profile label 和 Azure 账号）、目标 tenant/subscription、工单资源名称、服务和分类显示名及 ID、完整标题/描述、严重程度、全部联系方式、技术资源或配额详情、诊断授权及 24×7 选项。明确告知内容和联系人资料将发送给 Microsoft Support。
 
-使用交互确认工具要求用户明确批准这一版内容；没有该工具时，在当前会话展示完整内容并等待用户明确回复确认。取消、拒绝或尚未回复时停止；确认后字段、目标、身份或授权发生变化时重新复核并确认。本次确认批准使用选中凭据创建当前版本的该工单，不授予额外的平台或 Azure 权限。工单内容确认与 Keychain 授权模式独立：有效的 `standing` 凭据授权可供后续范围内的只读核验、失败诊断及重新确认后的纠正尝试复用，不因一次 CLI 调用或创建失败而消耗。
+使用交互确认工具要求用户明确批准这一版内容；没有该工具时，在当前会话展示完整内容并等待用户明确回复确认。取消、拒绝或尚未回复时停止；确认后字段、目标、身份或授权发生变化时重新复核并确认。本次确认批准使用选中凭据创建当前版本的该工单，不授予额外的平台或 Azure 权限。工单内容确认与 Keychain 授权独立：内容确认是唯一需要用户做的确认，不再为预检、提交或回读另行申请凭据授权。
 
 完成条件：用户已批准当前完整内容，且稳定的 ticket 名称、版本和提交状态已保存到当前 Project 的受控请求记录。
 

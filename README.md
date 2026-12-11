@@ -154,9 +154,9 @@ https://github.com/georgexiang/azure-opt-skills
 
 ### 三个 Azure Skill 的凭据契约
 
-`azure-ops`、`azure-support-ticket` 和 `azure-aks-ops` 共用宿主原生 `execute.credentials` 文件凭据机制：发现当前 execution handle → 核验 owner/Project grant 和用途 → 每条命令显式选择同一句柄 → 核验实际 Azure 身份与目标。credential ID 用于申请、grant ID 用于检查授权，均不是执行句柄。工具安装不带 credentials；工具路径持久，认证 HOME 临时。旧 `/v1/keychain/use`、项目 HOME 缓存和 memory 路径都不是替代入口。
+`azure-ops`、`azure-support-ticket` 和 `azure-aks-ops` 共用宿主原生 `execute.credentials` 文件凭据机制：从宿主 Credentials 段选择 execution handle → 每条命令显式选择同一句柄 → 核验实际 Azure 身份与目标。Credentials 段列出的 handle 已由平台授权在本对话使用；`azure-ops` 与 `azure-support-ticket` 不再按 grant 的 purpose 文字设限，能做什么由 Azure RBAC 和用户确认决定，`azure-aks-ops` 保留自身的 objectId 绑定规则。`GET /v1/keychain/credentials` 只列出提问者本人的登录，不用于判断授权；入口在没有所选 handle 时返回 `NO_CREDENTIAL_SELECTED`，从不读取 resident `~/.azure`。credential ID 用于申请、grant ID 用于检查授权，均不是执行句柄。工具安装不带 credentials；工具路径持久，认证 HOME 临时。旧 `/v1/keychain/use`、项目 HOME 缓存和 memory 路径都不是替代入口。
 
-宿主 `interactive-login` 保存成功后返回的 Azure 文件 handle 可用于这三个 Skill；每个 Skill 仍核验自己的用途和权限，不互相扩权。新登录不自动共享给 Project；换 Azure 账号时优先创建新 service slot，避免同 service 替换保留另一身份的旧 grants。AKS 通用 handle 的共享授权还须显式批准 Azure objectId，运行器核验签名与该 ID；旧的身份绑定式 AKS handle 继续兼容。VM 诊断只读由 RBAC 保证，AKS 保留集群/namespace 约束，Support 保留每张工单的完整确认与查重。
+宿主 `interactive-login` 保存成功后返回的 Azure 文件 handle 可用于这三个 Skill；新登录在 Project 对话中需所有者以 standing 批准一次后才出现在 Credentials 段；换 Azure 账号时优先创建新 service slot，避免同 service 替换保留另一身份的旧 grants。AKS 通用 handle 的共享授权还须显式批准 Azure objectId，运行器核验签名与该 ID；旧的身份绑定式 AKS handle 继续兼容。VM 诊断只读由 RBAC 保证，AKS 保留集群/namespace 约束，Support 保留每张工单的完整确认与查重。
 
 验收分别证明：句柄与项目授权有效、平台原生暂存/清理成功、目标 Azure/Support/AKS 实际只读请求成功；`account show` 仅证明本地元数据。授权撤销、身份不匹配、scope 冲突或回收失败时停止，不回退其他缓存。源码修改或 Git Pack 同步状态不代表已上线；发布应核对三个实际 Skill 的来源提交与物化内容，并在新会话只读验证，不重复创建已有工单。
 
@@ -164,10 +164,10 @@ https://github.com/georgexiang/azure-opt-skills
 
 `azure-support-ticket` 将 Project 视为多租户、多订阅执行环境，而不是把当前 Azure CLI 默认订阅当作提交目标：
 
-1. 先发现平台当前可见的 Azure execution handle，再核验 Project grant 和 Support 用途；没有 memory 也检查可用句柄。
-2. 实时核验每个候选 profile，并在提交前展示当前 Project 可访问的 tenant/subscription 清单及本次选中项。
-3. 目标 subscription 没有匹配身份或用户明确要求重登时，取得正确 tenant ID，通过 `interactive-login` 隔离登录并保存，再核验 Project 使用授权。
-4. 登录后固定目标 subscription，重新核验清单、Support extension、provider、服务目录和可读取的写入权限。
+1. 默认使用宿主 Credentials 段中的 Project 共享 Azure handle，探测目标订阅成功即继续；只有权限不存在或不足（无可用 handle、401/403、认证失效、provider 未注册）时才做权限诊断，并让用户选择本人登录、其他 handle 或请运营方补权限。
+2. 用一行告知所用身份和订阅；只有需要用户选择订阅时才展示 tenant/subscription 清单。
+3. 用户选择本人登录或明确要求重登时，取得正确 tenant ID，通过 `interactive-login` 隔离登录并保存。
+4. 登录后固定目标 subscription 并重新探测；只重做之前失败的步骤，已确认的工单内容不作废。
 5. 仅保存 tenant/subscription/label/handle 路由信息；认证材料留在 Keychain，不保存原生执行的临时路径。
 
 该流程修复了以下失败模式：
@@ -241,9 +241,9 @@ Azure RBAC 是最终授权边界：诊断身份保持只读，提交身份按目
 | 诊断身份     | VM、Monitor、Resource Health、Service Health、Resource Graph 读取 | 只读与最小权限                             |
 | Support 提交 | 当前 Project 中获授权的 Azure 凭据；不要求单独环境             | 目标订阅的 Support Request Contributor 或审核过的最小权限自定义角色 |
 
-Project 范围、用途覆盖 Support 提交的有效共享 standing grant 可供该项目内有访问权限的成员复用，不绑定最初申请人，也不要求每位成员拥有同名个人 Azure 登录。工单由选中的共享 Azure 身份执行；用户个人 RBAC 与项目凭据授权是不同概念，不能互相冒充。用户最新选择项目共享身份时，不再沿用旧对话中个人账号测试的前置条件。
+Project 范围的共享 standing grant 可供该项目内有访问权限的成员直接复用，不绑定最初申请人，也不要求每位成员拥有同名个人 Azure 登录。工单由选中的共享 Azure 身份执行；用户个人 RBAC 与项目凭据授权是不同概念，不能互相冒充。用户最新选择项目共享身份时，不再沿用旧对话中个人账号测试的前置条件。
 
-用户要求“永久授权”时，`azure-support-ticket` 请求由凭据所有者批准 **standing（持续到撤销）** 的项目内 Support 用途，核验实际 grant 的模式、作用域、长期用途及未设置到期时间；不将一次性 grant、审批卡片 TTL 或 Azure 登录令牌有效期混为一谈。有效的持续授权可用于后续范围内的诊断与提交，不为每次失败重新申请 once；每张工单及实质内容修改仍需用户确认。冻结用途仅允许一次尝试的旧 pending 申请，应由所有者先处理，再申请长期用途，不能改写或绕过。
+需要申请凭据授权时，默认请求所有者批准 **standing（持续到撤销）**，用户明确要求单次时才用 once；一张 once grant 只覆盖一条命令，不为多步流程逐条申请。已在 Credentials 段的 handle 可用于后续诊断与提交，不为每次失败重新申请；每张工单及实质内容修改仍需用户确认。
 
 参数错误通过 bundle 内的 `scripts/capture_azure_error.py` 保留脱敏的 message、target、details 与请求标识；helper 仅处理本地错误记录，不调用 Azure。历史错误只有代码时明确证据不足，不猜字段或盲目重试。
 

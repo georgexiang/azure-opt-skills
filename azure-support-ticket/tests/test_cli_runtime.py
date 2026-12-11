@@ -49,7 +49,11 @@ class CliRuntimeTests(unittest.TestCase):
         self.extension.mkdir(parents=True)
         (self.extension / "version").write_text("2.0.1\n")
         (self.extension / "loadable").touch()
-        self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": "/usr/bin:/bin",
+            "AZURE_CONFIG_DIR": str(self.home / "login-profile"),
+        }
 
     def invoke(self, *args, **env):
         return subprocess.run(
@@ -77,6 +81,60 @@ class CliRuntimeTests(unittest.TestCase):
             self.assertEqual(actual.returncode, 0, actual.stderr)
             self.assertEqual(actual.stdout.strip(), "2.0.1")
         self.assertFalse((self.home / ".azure").exists())
+
+    def run_without_profile(self, *args, **env):
+        base = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        return subprocess.run(
+            ["bash", str(RUNTIME), *args],
+            check=False,
+            env={**base, **env},
+            text=True,
+            capture_output=True,
+            timeout=20,
+        )
+
+    def test_refuses_resident_login_without_selected_credential(self):
+        resident = self.home / ".azure"
+        resident.mkdir()
+        (resident / "azureProfile.json").write_text("{}")
+        for env in ({}, {"AZURE_CONFIG_DIR": str(resident)}):
+            with self.subTest(env=env):
+                result = self.run_without_profile("account", "show", **env)
+                self.assertEqual(result.returncode, 77)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("NO_CREDENTIAL_SELECTED", result.stderr)
+
+    def test_refuses_resident_login_of_explicit_tools_home(self):
+        with tempfile.TemporaryDirectory() as login_home:
+            result = self.run_without_profile(
+                "--tools-home",
+                str(self.home),
+                "account",
+                "show",
+                HOME=login_home,
+                AZURE_CONFIG_DIR=str(self.home / ".azure"),
+            )
+        self.assertEqual(result.returncode, 77)
+        self.assertIn("NO_CREDENTIAL_SELECTED", result.stderr)
+
+    def test_toolchain_commands_need_no_credential(self):
+        for args in (("version",), ("extension", "show", "--name", "support")):
+            with self.subTest(args=args):
+                result = self.run_without_profile(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_isolated_login_profile_is_allowed(self):
+        with tempfile.TemporaryDirectory() as login_home:
+            result = self.run_without_profile(
+                "--tools-home",
+                str(self.home),
+                "login",
+                "--use-device-code",
+                HOME=login_home,
+                AZURE_CONFIG_DIR=f"{login_home}/.azure",
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["args"], ["login", "--use-device-code"])
 
     def test_profile_switch_does_not_change_extension_directory(self):
         for profile in ("tenant-one", "tenant-two"):

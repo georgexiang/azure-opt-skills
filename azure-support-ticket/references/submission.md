@@ -24,40 +24,31 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --ensure
 
 ## Project 共享身份选择
 
-将聊天请求者、凭据所有者和 Azure 执行身份视为三个不同角色。Project 共享 grant 的 `audienceScopeId` 为本项目，且长期 purpose 允许项目成员提交 Support 工单时，项目内有访问权限的成员均可使用该 grant；原申请人的姓名或 requesterId 不把它变成个人专属授权。保持平台的项目成员校验，不能用于项目外用户或其他 Project。
+将聊天请求者、凭据所有者和 Azure 执行身份视为三个不同角色。Project 共享 grant 的 `audienceScopeId` 为本项目时，项目内有访问权限的成员均可使用其 handle；原申请人的姓名或 requesterId 不把它变成个人专属授权。保持平台的项目成员校验，不能用于项目外用户或其他 Project。
 
-用户要求使用项目已有共享 Azure 凭据时，按目标 tenant/subscription、有效 grant、Support 用途和实际 Azure 权限选身份，不要求“George 的 Azure 凭据”或其他与聊天者同名的账号。没有聊天者个人 profile 不是失败条件；已有匹配的项目 standing grant 时，不为每个成员重复申请凭据授权。若 grant 的真实 purpose 另有限定，仍须满足，不能把仅登录成功或数据刷新用途当作 Support 写入授权。
+用户要求使用项目已有共享 Azure 凭据时，按目标 tenant/subscription 和实际 Azure 权限选身份，不要求某位特定成员的 Azure 凭据或与聊天者同名的账号。没有聊天者个人 profile 不是失败条件；Credentials 段已有项目共享 handle 时，不为每个成员重复申请凭据授权。登录成功不代表有 Support 写权限，写权限按下文权限检查核验。
 
-只有用户当前明确要求验证某个具体 Azure 账号或其个人 RBAC 时，才把该身份作为硬性目标；其他共享账号成功不能证明这个指定账号有权限。用户后续明确改为共享项目身份时，以最新选择为准，重新读取实时授权并展示选中的共享身份，不继续沿用旧身份测试条件，也不谎称已验证用户个人权限。
+只有用户当前明确要求验证某个具体 Azure 账号或其个人 RBAC 时，才把该身份作为硬性目标；其他共享账号成功不能证明这个指定账号有权限。用户后续明确改为共享项目身份时，以最新选择为准，展示选中的共享身份，不继续沿用旧身份测试条件，也不谎称已验证用户个人权限。
 
 普通工单创建不要求先具备关闭工单能力。当前 Skill 仍不执行关闭操作；若用户明确要求“测试后必须关闭”，先告知这一范围限制，取得允许保持打开的确认或提供已批准的关闭流程后再创建测试单，不把关闭限制泛化为禁止所有正式工单。
 
-## 凭据授权用途与历史限制恢复
+## 凭据使用与授权申请
 
-在读取或加载凭据前，通过平台的 Keychain/凭据目录读取当前 Project 可见的 credential、grant、audience、status、expiresAt 和 purpose 元数据；不读取 secret 值。认证可用、Azure RBAC 允许和凭据所有者批准本次用途是三个独立条件。
+宿主 prompt 的 `## Credentials` 段是本对话可用凭据的唯一依据。其中列出的每个 Azure handle 都已由平台授权在本对话使用，无论所有者是谁、grant 的 purpose 文字如何描述；执行时平台还会按 grant 重新校验。能否读取分类或创建工单由 Azure RBAC、支持计划和用户的内容确认决定，不由 grant 的 purpose 文字决定。
 
-- 当前有效 grant 的 audience 必须覆盖本 Project，purpose 必须允许本次 Support 操作。只有诊断/数据刷新用途的 grant 不足以授权创建工单。
-- 如果旧 grant 仍限定另一执行上下文，使用平台的凭据申请流程，请求所有者批准在当前 Project 会话中读取分类、按稳定名称查重并创建用户确认的 Support 工单。说明目标订阅、用途及请求一次性还是持续授权；等待所有者审批。不要修改授权记录、伪造审批或用已有登录缓存绕过 purpose 限制。
-- 按当前 Keychain manifest 获取元数据；`GET /v1/keychain/credentials` 只返回当前 owner 的目录，不是全 Project 的共享目录。共享凭据以当前 execution catalog 和 grant 为准。缺少合适授权时调用 `POST /v1/keychain/asks`，body 为 `{credential, purpose, requestedMode}`。平台按凭据、Project 和请求来源去重，不按 purpose 去重：返回 existing/pending ask 时必须核对其冻结的 purpose 是否覆盖本次 Support 用途。相符才复用；不相符则明确报告旧申请用途冲突，请所有者先拒绝/处理旧申请后再按当前用途申请，不能修改原申请、谎称新用途已送审或更换来源绕过去重。返回实际 ask ID 和平台审批入口；等待所有者审批，未收到有效审批时不执行 Azure 操作。
-- 批准后重新读取 grant 的 audience/status/expiry/purpose 和当前 execution catalog。credential ID 用于申请、grant ID 用于核验，执行时只使用目录给出的 execution handle。每条 Azure 命令都在同一个 `execute` 中显式填写 `credentials: [所选handle]`，并按目录提供 execution scope 和同一个 `sandbox_id`；在 Project 等共享作用域中，平台会忽略带凭据执行的 `sandbox_id`，改在本轮临时计算机上运行并在工具结果中注明，这是预期行为，不是 scope 不匹配或平台错误，照常继续；后台任务在启动时携带 credentials，随后只观察原 process_id。平台负责暂存和清理登录文件，禁止调用 `/v1/keychain/use` 或 source 凭据脚本。句柄不可用、scope 不匹配或凭据回收失败时报告平台错误，不换身份或回退项目 HOME 的旧缓存。
-- Project 中即使是凭据所有者本人，也按实际平台共享授权要求执行；登录成功不自动授权其他项目成员。平台不支持原生文件凭据时报告不兼容，不通过 Admin scopes 私有内容接口寻找替代授权。一次性 grant 的消耗以平台实际语义为准；需要多步预检和提交而平台不能保证一次授权覆盖时，先说明并请求覆盖该工作流的 standing 授权，不擅自升级或重复消耗 once。
-- 旧聊天结论和 Memory 中的环境名称只是历史上下文，不是当前授权证明。授权已经更新时以实时元数据为准，重新加载当前 Skill 和 reference，不沿用之前的拒绝结论。报告必须区分“待凭据用途审批”“平台加载拒绝”和“Azure 权限/计划失败”，不能统称为缺少执行环境。
+- 直接从 Credentials 段选择 handle，不读取 `/v1/keychain/credentials`、`/v1/keychain/grants` 或 overview 来判断授权。`GET /v1/keychain/credentials` 只返回提问者本人的登录，返回空不代表本对话没有凭据。execute 输出中的 “scratch computer / private credential” 只说明运行位置。
+- 每条 Azure 命令都在同一个 `execute` 中显式填写 `credentials: [所选handle]`，并按目录提供 execution scope 和同一个 `sandbox_id`；在 Project 等共享作用域中，平台会忽略带凭据执行的 `sandbox_id`，改在本轮临时计算机上运行并在工具结果中注明，这是预期行为，不是 scope 不匹配或平台错误，照常继续；后台任务在启动时携带 credentials，随后只观察原 process_id。平台负责暂存和清理登录文件，禁止调用 `/v1/keychain/use` 或 source 凭据脚本。入口返回 `NO_CREDENTIAL_SELECTED`（退出码 77）表示本条命令漏带 handle。
+- 只有平台拒绝加载 handle，或 Credentials 段没有能访问目标订阅的 handle 且用户批准使用某位成员的登录时，才调用 `POST /v1/keychain/asks`，body 为 `{credential, purpose, requestedMode}`。`requestedMode` 默认 `"standing"`，用户明确要求单次时才用 `"once"`；purpose 写成长期工作范围，例如“在本 Project 使用该 Azure 登录完成用户请求的 Azure 诊断与经确认的 Support 工单”。已有 pending ask 时复用，不重复申请；不要修改授权记录或伪造审批。
+- 一张 `once` grant 只覆盖一条命令。即使拿到 `once`，也不要为后续预检、提交或回读继续逐条申请；改为请所有者批准 `standing`。
+- 旧聊天结论和 Memory 只是历史上下文，不是当前授权证明。以本轮 Credentials 段为准，不沿用之前“缺少授权”的结论。报告必须区分“平台拒绝加载”和“Azure 权限/计划失败”，不能统称为缺少执行环境。
 
-### 持续凭据授权与工单确认
-
-用户说“永久授权”“一直允许”“后续不用重复授权”时，`POST /v1/keychain/asks` 必须使用 `requestedMode: "standing"`，不向申请或最终 grant 添加人为指定的到期时间。平台默认的审批申请 TTL 只限制审批窗口，不等于批准后的持续 grant 到期。向所有者解释：持续授权直到撤销，仅限当前 Project 和明确选定的订阅，允许读取认证上下文、Support 分类与工单、诊断失败，以及提交每次经用户确认的 Support 工单；不允许修改 Azure 资源、RBAC 或在其他 Project 使用。
-
-持续授权的 purpose 应描述上述长期工作范围，不写成“仅本工单”“最多一次创建”或“只重试一次”；否则即使模式是 standing，也不能宣称可用于之后的工单。已存在有效、匹配用途的 standing grant 时直接复用，不再请求一次性 grant。用户明确要求一次性时才申请 once。
-
-所有者批准后核验返回的实际 grant：`mode == "standing"`、`status == "active"`、audience 为当前 Project、purpose 覆盖目标订阅和 Support 工作流、`expiresAt` 未设置。所有者若选择 once，明确说明尚未取得所要求的持续授权，不把它升级或伪装成 standing。原有 pending ask 的冻结 purpose 仅覆盖一次尝试时，先请所有者拒绝/处理旧申请，再在原请求来源发起长期用途的 standing 申请；不能修改原 ask、换来源绕过去重或替所有者审批。若旧申请的 purpose 已覆盖长期用途，所有者可选择 Always/持续允许，最终以返回 grant 为准。
-
-持续 grant 不保证 Azure 登录令牌、凭据本身或 RBAC 永久有效；认证过期仍须重新认证，grant 被撤销或凭据失效时停止。每张新工单以及已确认正文、目标、分类、严重程度或联系人发生变化时，仍需用户确认。明确的参数拒绝不消耗 standing grant；在相同名称下确认未创建、定位并修正字段且用户重新确认后，可执行一次纠正尝试，不重新申请凭据授权。超时、网络中断或创建后 404 等不确定结果仍只恢复查询。
+每张新工单以及已确认正文、目标、分类、严重程度或联系人发生变化时，仍需用户确认内容。明确的参数拒绝后，在相同名称下确认未创建、定位并修正字段且用户重新确认后，可执行一次纠正尝试，不重新申请凭据授权。超时、网络中断或创建后 404 等不确定结果仍只恢复查询。
 
 ## 多租户身份发现与选择
 
-即使没有 memory 映射，也先检查当前平台可见的 Azure 文件 execution handle。先按上节核验授权，再在带该 handle 的执行中使用下述 `account list`；不把项目持久 `$HOME/.azure`、其他进程的 `AZURE_CONFIG_DIR` 或历史缓存当作可用身份。
+即使没有 memory 映射，也先检查当前平台可见的 Azure 文件 execution handle。目标订阅已明确时直接探测该订阅；需要列出可访问订阅时，在带该 handle 的执行中使用下述 `account list`；不把项目持久 `$HOME/.azure`、其他进程的 `AZURE_CONFIG_DIR` 或历史缓存当作可用身份。
 
-再从当前 Project memory 搜索目标 subscription ID、tenant ID、subscription 名称及 `azure-support-profile`。Memory 只提供发现提示；每次使用前重新核对当前目录、grant 和实际 Azure 身份。旧 configDir 或来自其他 Project、Personal scope 的缓存路径不进入候选集。保持 secret 在平台执行器内，不将值放进命令、聊天、memory 或请求记录。
+再从当前 Project memory 搜索目标 subscription ID、tenant ID、subscription 名称及 `azure-support-profile`。Memory 只提供发现提示；每次使用前重新核对 Credentials 段和实际 Azure 身份。旧 configDir 或来自其他 Project、Personal scope 的缓存路径不进入候选集。保持 secret 在平台执行器内，不将值放进命令、聊天、memory 或请求记录。
 
 推荐的非敏感 memory 记录格式为：
 
@@ -65,15 +56,15 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --ensure
 azure-support-profile tenantId=<tenant-uuid> subscriptionId=<subscription-uuid> profile=<label> handle=<catalog-execution-handle>
 ```
 
-Memory 是路由提示。每个获授权候选都必须通过自己的 `execute.credentials` 实时执行：
+Memory 是路由提示。每个候选 handle 都必须通过自己的 `execute.credentials` 实时执行：
 
 ```text
 bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> account list --all --query '[].{tenant:tenantId,subscription:id,name:name,state:state,cloud:environmentName,isDefault:isDefault}' --output json
 ```
 
-执行工具暂存该句柄的登录文件，不将临时路径保存到 memory、请求记录或下一次 execute。不得读取、复制或输出 token/cache。对每个候选 subscription，使用同一句柄执行 `account show --subscription <subscription-uuid>`，再执行目标订阅的实际 ARM GET；仅 `account show` 成功不证明令牌有效、Support 写权限或支持计划可用。
+执行工具暂存该句柄的登录文件，不将临时路径保存到 memory、请求记录或下一次 execute。不得读取、复制或输出 token/cache。对目标 subscription（需要用户选择时对清单中每个候选）使用同一句柄执行 `account show --subscription <subscription-uuid>`，再执行实际 ARM GET；仅 `account show` 成功不证明令牌有效、Support 写权限或支持计划可用。
 
-向用户展示一张清单：
+只有需要用户选择订阅时（未给目标且有多个可访问订阅，或名称有多个匹配）才展示清单：
 
 | 字段 | 内容 |
 | ---- | ---- |
@@ -87,11 +78,11 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 
 1. 用户指定 subscription UUID 时只选择精确匹配项。
 2. 用户只指定名称时，唯一精确名称可选；多个匹配必须让用户选择。
-3. 用户未指定目标时，先展示清单并让用户选择。
-4. 清单无匹配项时进入 tenant-specific 登录；不得切换到当前默认 subscription 继续。
+3. 用户未指定目标时，共享身份只有一个 Enabled 订阅则直接使用并告知；有多个时展示清单让用户选择。
+4. 清单无匹配项时按“权限诊断”说明情况并让用户选择下一步；用户选择本人登录时才进入 tenant-specific 登录。不得切换到当前默认 subscription 继续。
 5. Memory 映射与实时结果不一致时，以实时结果为准并报告陈旧映射。
 
-## 缺少匹配身份时登录
+## 用户选择本人账号登录时
 
 先让操作者提供或从受信任的订阅属性中取得目标 tenant UUID。tenant 未知时停止并引导其从 Azure Portal 的 Subscription properties 获取 Directory ID；不要通过 common/organizations 登录猜测 tenant。
 
@@ -99,7 +90,7 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 
 只转达 Microsoft 设备登录 URL、一次性代码和进度。后台成功退出后，按 `interactive-login` 的实际绝对路径运行 `save-login.mjs` 保存整个临时 HOME，记录返回的 `credentialHandle`。保存步骤不带旧 credentials，临时目录由保存脚本管理；保存失败按原生 Skill 重试保存，不宣称登录已可跨会话使用。新账号优先使用新的 Azure service slot；同一 service 的保存会替换原记录且保留旧 grants，只有确认同一身份或所有者明确批准更新共享身份后才复用旧 slot。
 
-保存成功不等于授权给 Project。当前用户个人登录可在其 personal 会话使用；Project 继续核验/申请本次 Support 用途的 grant，然后从当前 catalog 重新取得句柄。新保存的句柄与已有共享句柄都使用同一原生执行流程，不读取或复制缓存来迁移身份。
+当前用户个人登录可在其 personal 会话直接使用；Project 对话中需所有者以 `standing` 批准一次，之后句柄出现在 Credentials 段。新保存的句柄与已有共享句柄都使用同一原生执行流程，不读取或复制缓存来迁移身份。
 
 在带新句柄的执行中固定 `--subscription <subscription-uuid>`，重新生成清单，核对 tenant/cloud/Enabled 与实际 ARM GET，再展示选中身份。目标不可见、Conditional Access、身份不匹配或网络错误时停止，不用新的 device code 绕过策略。仅保存非敏感 memory 映射并回读确认 Project scope；不能把当前 `account show` 成功或 memory 保存成功当作整个凭据验收通过。
 
@@ -112,16 +103,19 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> rest --method get --url 'https://management.azure.com/subscriptions/<subscription-uuid>?api-version=2022-12-01' --query '{subscription:id,state:state}' --output json
 ```
 
-上述命令与后续每条 Azure 命令都显式使用同一个获授权 execution handle 和统一入口。每次执行重新由平台校验句柄，不依赖前次临时 HOME。工具版本由 bundle 内共享配置及安装器维护；工具异常回到“工具初始化与统一入口”处理，不在写入步骤动态安装。验证订阅为 `Enabled`、cloud 为 `AzureCloud`、tenant/subscription 与批准目标一致，且 ARM GET 实际成功。
+默认只运行上面的 `account show` 和 ARM GET 作为探测；版本和扩展检查由工具预检覆盖。上述命令与后续每条 Azure 命令都显式使用同一个获授权 execution handle 和统一入口。每次执行重新由平台校验句柄，不依赖前次临时 HOME。工具版本由 bundle 内共享配置及安装器维护；工具异常回到“工具初始化与统一入口”处理，不在写入步骤动态安装。验证订阅为 `Enabled`、cloud 为 `AzureCloud`、tenant/subscription 与批准目标一致，且 ARM GET 实际成功。
 
-在读取分类前还要核验：
+## 权限诊断（仅在权限不存在或不足时）
+
+默认不运行本节。只有 Credentials 段没有可访问目标订阅的 handle，或探测、分类读取、创建返回 401/403、`AuthorizationFailed`、`AADSTS` 认证失效、`Microsoft.Support` 未注册时，才用同一 handle 在一次执行中读取：
 
 ```text
 bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> provider show --subscription <subscription-uuid> --namespace Microsoft.Support --query registrationState --output tsv
-bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> support services list --subscription <subscription-uuid> --query 'length(@)' --output tsv
+bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> rest --method get --url 'https://management.azure.com/subscriptions/<subscription-uuid>/providers/Microsoft.Authorization/permissions?api-version=2022-04-01' --query 'value[].actions[]' --output json
+bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> rest --method get --url 'https://management.azure.com/subscriptions/<subscription-uuid>/providers/Microsoft.Authorization/denyAssignments?api-version=2022-04-01&%24filter=atScope()' --query 'value[].{scope:properties.scope,denyActions:properties.permissions[0].actions}' --output json
 ```
 
-身份返回的有效 actions 必须覆盖 `Microsoft.Support/supportTickets/write`。订阅和可读祖先 scope 的 deny assignment 不得覆盖该 action；祖先 deny 无读取权限时展示为未知，并说明创建调用可能是第一项权威验证。登录成功或服务列表可读本身不证明拥有写权限或有效支持计划。
+根据结果用一句话说明缺口：认证失效、看不到目标订阅、provider 未注册、有效 actions 不覆盖 `Microsoft.Support/supportTickets/write`，或 deny assignment 覆盖该 action（祖先 deny 不可读时写“未知”）。然后让用户在“本人 Azure 账号登录”“改用 Credentials 段中的其他 handle（列出 label）”“请运营方补齐角色或重新登录共享凭据后重试”中选择，并等待回复。用户选定后只重做失败的步骤，不重新收集已确认的工单内容。不自动发起 device code、不循环申请凭据授权、不向其他成员索取凭据、不修改 RBAC。
 
 ## 服务与问题分类
 
@@ -206,7 +200,7 @@ python3 skills/azure-support-ticket/scripts/capture_azure_error.py --record <con
 
 helper 只处理本地错误证据，不调用 Azure、不加载凭据、不创建或重试工单。它用记录旁的 `.json.lock` 保证本地写入原子性，并校验 `attemptTime` 仍属于本次调用，避免旧错误覆盖新尝试。成功持久化并回读 `lastError` 后清理原始 stderr 临时文件，异常时将原始文件保留在受控存储用于恢复，不复制到聊天或 Git。错误记录应包含 `code`、脱敏 `message`、`target`、嵌套 `details`（若服务提供）及适用的 request/correlation ID，而不是只保存 `InvalidParameterValue`。
 
-若历史记录只有错误码，先检查该请求既有的私有日志/响应证据；缺少详细信息时明确标记 `detailsMissing`，不能猜测时区、国家、语言或资源字段，也不能再创建一次仅为了获得错误。可在有效且用途匹配的 standing grant 下执行范围内的只读诊断；缺少该授权才请求所有者批准持续用途。
+若历史记录只有错误码，先检查该请求既有的私有日志/响应证据；缺少详细信息时明确标记 `detailsMissing`，不能猜测时区、国家、语言或资源字段，也不能再创建一次仅为了获得错误。可用 Credentials 段中的 handle 执行范围内的只读诊断。
 
 确认服务指出的字段后，按当前 CLI/API 官方契约核验并展示具体修正：联系人 country 使用 ISO 3166-1 alpha-3（如 `CHN`），支持语言使用 API 列表（如 `zh-hans`），时区使用 Windows 时区名称（如 `China Standard Time`）；这三个示例本身是有效格式，不应仅凭错误码修改。检查目标 tenant/subscription、完整服务/分类路径、技术资源 ID 和 UTC 开始时间，不伪造有效值。
 

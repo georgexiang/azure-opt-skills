@@ -51,37 +51,43 @@ class SupportBundleTests(unittest.TestCase):
         self.assertNotIn("同项目所有会话必须使用同一锁路径", reference)
         self.assertIn("不论成功、报错还是超时，都先执行这条 `show`", reference)
         self.assertIn("这是预期行为，不是 scope 不匹配或平台错误", reference)
+        self.assertIn("## 权限诊断（仅在权限不存在或不足时）", reference)
+        self.assertIn("默认不运行本节", reference)
+        self.assertNotIn("在读取分类前还要核验", reference)
+        skill = (ROOT / "azure-support-ticket/SKILL.md").read_text()
+        self.assertIn("直接使用宿主 `## Credentials` 段中的 Project 共享 Azure handle", skill)
+        self.assertIn("权限不存在或不足时，才检查权限并询问用户", skill)
+        self.assertIn("不自动发起登录", skill)
+        self.assertNotIn("再次展示当前 Project 可访问的 tenant/subscription 清单", skill)
         self.assertIn("shell=False", reference)
 
-    def test_restricted_grant_requests_owner_approval_instead_of_environment_switch(
-        self,
-    ):
+    def test_listed_handles_are_used_without_grant_purpose_checks(self):
         text = (ROOT / "azure-support-ticket/references/submission.md").read_text()
         for required in (
-            "purpose",
-            "audience",
+            "唯一依据",
+            "不由 grant 的 purpose 文字决定",
+            "返回空不代表本对话没有凭据",
+            "NO_CREDENTIAL_SELECTED",
             "POST /v1/keychain/asks",
             "pending ask",
-            "等待所有者审批",
             "不要修改授权记录",
             "execute.credentials",
             "execution handle",
             "interactive-login",
             "历史上下文",
-            "待凭据用途审批",
+            "平台拒绝加载",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, text)
+        for removed in ("待凭据用途审批", "purpose 必须允许本次 Support 操作"):
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, text)
 
-    def test_standing_grants_and_parameter_evidence_are_explicit(self):
+    def test_standing_default_and_parameter_evidence_are_explicit(self):
         text = (ROOT / "azure-support-ticket/references/submission.md").read_text()
         for required in (
-            'requestedMode: "standing"',
-            'mode == "standing"',
-            'status == "active"',
-            "expiresAt",
-            "直到撤销",
             "长期工作范围",
+            '默认 `"standing"`',
             "不重新申请凭据授权",
             "capture_azure_error.py",
             "lastError",
