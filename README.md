@@ -164,10 +164,10 @@ https://github.com/georgexiang/azure-opt-skills
 
 `azure-support-ticket` 将 Project 视为多租户、多订阅执行环境，而不是把当前 Azure CLI 默认订阅当作提交目标：
 
-1. 从宿主 Credentials 段选择能访问目标订阅的 Azure handle；没有 memory 也检查可用句柄。
-2. 实时核验每个候选 profile，并在提交前展示当前 Project 可访问的 tenant/subscription 清单及本次选中项。
-3. 目标 subscription 没有匹配身份或用户明确要求重登时，取得正确 tenant ID，通过 `interactive-login` 隔离登录并保存，再核验 Project 使用授权。
-4. 登录后固定目标 subscription，重新核验清单、Support extension、provider、服务目录和可读取的写入权限。
+1. 默认使用宿主 Credentials 段中的 Project 共享 Azure handle，探测目标订阅成功即继续；只有权限不存在或不足（无可用 handle、401/403、认证失效、provider 未注册）时才做权限诊断，并让用户选择本人登录、其他 handle 或请运营方补权限。
+2. 用一行告知所用身份和订阅；只有需要用户选择订阅时才展示 tenant/subscription 清单。
+3. 用户选择本人登录或明确要求重登时，取得正确 tenant ID，通过 `interactive-login` 隔离登录并保存。
+4. 登录后固定目标 subscription 并重新探测；只重做之前失败的步骤，已确认的工单内容不作废。
 5. 仅保存 tenant/subscription/label/handle 路由信息；认证材料留在 Keychain，不保存原生执行的临时路径。
 
 该流程修复了以下失败模式：

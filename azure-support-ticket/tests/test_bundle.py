@@ -51,6 +51,14 @@ class SupportBundleTests(unittest.TestCase):
         self.assertNotIn("同项目所有会话必须使用同一锁路径", reference)
         self.assertIn("不论成功、报错还是超时，都先执行这条 `show`", reference)
         self.assertIn("这是预期行为，不是 scope 不匹配或平台错误", reference)
+        self.assertIn("## 权限诊断（仅在权限不存在或不足时）", reference)
+        self.assertIn("默认不运行本节", reference)
+        self.assertNotIn("在读取分类前还要核验", reference)
+        skill = (ROOT / "azure-support-ticket/SKILL.md").read_text()
+        self.assertIn("直接使用宿主 `## Credentials` 段中的 Project 共享 Azure handle", skill)
+        self.assertIn("权限不存在或不足时，才检查权限并询问用户", skill)
+        self.assertIn("不自动发起登录", skill)
+        self.assertNotIn("再次展示当前 Project 可访问的 tenant/subscription 清单", skill)
         self.assertIn("shell=False", reference)
 
     def test_listed_handles_are_used_without_grant_purpose_checks(self):

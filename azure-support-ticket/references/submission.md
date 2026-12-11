@@ -46,7 +46,7 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --ensure
 
 ## 多租户身份发现与选择
 
-即使没有 memory 映射，也先检查当前平台可见的 Azure 文件 execution handle。在带该 handle 的执行中使用下述 `account list`；不把项目持久 `$HOME/.azure`、其他进程的 `AZURE_CONFIG_DIR` 或历史缓存当作可用身份。
+即使没有 memory 映射，也先检查当前平台可见的 Azure 文件 execution handle。目标订阅已明确时直接探测该订阅；需要列出可访问订阅时，在带该 handle 的执行中使用下述 `account list`；不把项目持久 `$HOME/.azure`、其他进程的 `AZURE_CONFIG_DIR` 或历史缓存当作可用身份。
 
 再从当前 Project memory 搜索目标 subscription ID、tenant ID、subscription 名称及 `azure-support-profile`。Memory 只提供发现提示；每次使用前重新核对 Credentials 段和实际 Azure 身份。旧 configDir 或来自其他 Project、Personal scope 的缓存路径不进入候选集。保持 secret 在平台执行器内，不将值放进命令、聊天、memory 或请求记录。
 
@@ -62,9 +62,9 @@ Memory 是路由提示。每个候选 handle 都必须通过自己的 `execute.c
 bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> account list --all --query '[].{tenant:tenantId,subscription:id,name:name,state:state,cloud:environmentName,isDefault:isDefault}' --output json
 ```
 
-执行工具暂存该句柄的登录文件，不将临时路径保存到 memory、请求记录或下一次 execute。不得读取、复制或输出 token/cache。对每个候选 subscription，使用同一句柄执行 `account show --subscription <subscription-uuid>`，再执行目标订阅的实际 ARM GET；仅 `account show` 成功不证明令牌有效、Support 写权限或支持计划可用。
+执行工具暂存该句柄的登录文件，不将临时路径保存到 memory、请求记录或下一次 execute。不得读取、复制或输出 token/cache。对目标 subscription（需要用户选择时对清单中每个候选）使用同一句柄执行 `account show --subscription <subscription-uuid>`，再执行实际 ARM GET；仅 `account show` 成功不证明令牌有效、Support 写权限或支持计划可用。
 
-向用户展示一张清单：
+只有需要用户选择订阅时（未给目标且有多个可访问订阅，或名称有多个匹配）才展示清单：
 
 | 字段 | 内容 |
 | ---- | ---- |
@@ -78,11 +78,11 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 
 1. 用户指定 subscription UUID 时只选择精确匹配项。
 2. 用户只指定名称时，唯一精确名称可选；多个匹配必须让用户选择。
-3. 用户未指定目标时，先展示清单并让用户选择。
-4. 清单无匹配项时进入 tenant-specific 登录；不得切换到当前默认 subscription 继续。
+3. 用户未指定目标时，共享身份只有一个 Enabled 订阅则直接使用并告知；有多个时展示清单让用户选择。
+4. 清单无匹配项时按“权限诊断”说明情况并让用户选择下一步；用户选择本人登录时才进入 tenant-specific 登录。不得切换到当前默认 subscription 继续。
 5. Memory 映射与实时结果不一致时，以实时结果为准并报告陈旧映射。
 
-## 缺少匹配身份时登录
+## 用户选择本人账号登录时
 
 先让操作者提供或从受信任的订阅属性中取得目标 tenant UUID。tenant 未知时停止并引导其从 Azure Portal 的 Subscription properties 获取 Directory ID；不要通过 common/organizations 登录猜测 tenant。
 
@@ -103,16 +103,19 @@ bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> 
 bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> rest --method get --url 'https://management.azure.com/subscriptions/<subscription-uuid>?api-version=2022-12-01' --query '{subscription:id,state:state}' --output json
 ```
 
-上述命令与后续每条 Azure 命令都显式使用同一个获授权 execution handle 和统一入口。每次执行重新由平台校验句柄，不依赖前次临时 HOME。工具版本由 bundle 内共享配置及安装器维护；工具异常回到“工具初始化与统一入口”处理，不在写入步骤动态安装。验证订阅为 `Enabled`、cloud 为 `AzureCloud`、tenant/subscription 与批准目标一致，且 ARM GET 实际成功。
+默认只运行上面的 `account show` 和 ARM GET 作为探测；版本和扩展检查由工具预检覆盖。上述命令与后续每条 Azure 命令都显式使用同一个获授权 execution handle 和统一入口。每次执行重新由平台校验句柄，不依赖前次临时 HOME。工具版本由 bundle 内共享配置及安装器维护；工具异常回到“工具初始化与统一入口”处理，不在写入步骤动态安装。验证订阅为 `Enabled`、cloud 为 `AzureCloud`、tenant/subscription 与批准目标一致，且 ARM GET 实际成功。
 
-在读取分类前还要核验：
+## 权限诊断（仅在权限不存在或不足时）
+
+默认不运行本节。只有 Credentials 段没有可访问目标订阅的 handle，或探测、分类读取、创建返回 401/403、`AuthorizationFailed`、`AADSTS` 认证失效、`Microsoft.Support` 未注册时，才用同一 handle 在一次执行中读取：
 
 ```text
 bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> provider show --subscription <subscription-uuid> --namespace Microsoft.Support --query registrationState --output tsv
-bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> support services list --subscription <subscription-uuid> --query 'length(@)' --output tsv
+bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> rest --method get --url 'https://management.azure.com/subscriptions/<subscription-uuid>/providers/Microsoft.Authorization/permissions?api-version=2022-04-01' --query 'value[].actions[]' --output json
+bash skills/azure-support-ticket/scripts/azure_cli.sh --tools-home <tools-home> rest --method get --url 'https://management.azure.com/subscriptions/<subscription-uuid>/providers/Microsoft.Authorization/denyAssignments?api-version=2022-04-01&%24filter=atScope()' --query 'value[].{scope:properties.scope,denyActions:properties.permissions[0].actions}' --output json
 ```
 
-身份返回的有效 actions 必须覆盖 `Microsoft.Support/supportTickets/write`。订阅和可读祖先 scope 的 deny assignment 不得覆盖该 action；祖先 deny 无读取权限时展示为未知，并说明创建调用可能是第一项权威验证。登录成功或服务列表可读本身不证明拥有写权限或有效支持计划。
+根据结果用一句话说明缺口：认证失效、看不到目标订阅、provider 未注册、有效 actions 不覆盖 `Microsoft.Support/supportTickets/write`，或 deny assignment 覆盖该 action（祖先 deny 不可读时写“未知”）。然后让用户在“本人 Azure 账号登录”“改用 Credentials 段中的其他 handle（列出 label）”“请运营方补齐角色或重新登录共享凭据后重试”中选择，并等待回复。用户选定后只重做失败的步骤，不重新收集已确认的工单内容。不自动发起 device code、不循环申请凭据授权、不向其他成员索取凭据、不修改 RBAC。
 
 ## 服务与问题分类
 
