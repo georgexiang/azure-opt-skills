@@ -9,7 +9,9 @@ fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/azure_cli_env.sh"
 validate_toolchain_paths
+staged_credentials=no
 if [[ "$HOME" =~ ^/tmp/qm-credentials\.[A-Za-z0-9_-]+/home$ ]]; then
+	staged_credentials=yes
 	[[ -z "${AZURE_CONFIG_DIR:-}" || "$AZURE_CONFIG_DIR" == "$HOME/.azure" ]] || fail 'CREDENTIAL_PROFILE_CONFLICT: selected credentials cannot use an external Azure profile'
 	export AZURE_CONFIG_DIR="$HOME/.azure"
 	[[ "${1:-}" != --ensure ]] || fail 'Install tools without credentials in the persistent HOME first'
@@ -73,4 +75,10 @@ flock --shared 9
 validate_toolchain_paths
 # Ordinary invocations never install, authenticate, retry or reinterpret argv.
 [[ -f "$marker" && -x "$install_root/bin/az" && -d "$extension_dir/support" ]] || not_ready
+if [[ "$staged_credentials" == no && "$1" != version && "$1" != extension ]]; then
+	if [[ -z "${AZURE_CONFIG_DIR:-}" || "$AZURE_CONFIG_DIR" == "$tools_home/.azure" ]]; then
+		printf '%s\n' 'NO_CREDENTIAL_SELECTED: pass an Azure handle from the Credentials section in execute.credentials; the resident ~/.azure login is never used.' >&2
+		exit 77
+	fi
+fi
 exec "$install_root/bin/az" "$@"

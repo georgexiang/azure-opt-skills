@@ -57,16 +57,18 @@ AKS 请求先检查当前宿主是否已导入 `azure-aks-ops`，存在则移交
 
 ### 原生凭据选择
 
-先读取宿主当前 Credentials manifest。以当前可用的 Azure 文件 execution handle 为执行入口，credential ID 用于申请、grant ID 用于核验，不混用。个人登录和 Project 共享登录采用相同的 `execute.credentials` 注入；共享时核验 audience、status、expiry、诊断用途和目标，缺少授权才请求所有者批准。`GET /v1/keychain/credentials` 不是全 Project 的共享目录，不因当前用户没有个人凭据就忽略有效共享句柄。Support 用途或 AKS 专用用途不能自动扩大为本 Skill 的诊断用途。
+宿主 prompt 的 `## Credentials` 段是本对话可用凭据的唯一依据。其中列出的每个 Azure 文件 handle（如 `azure:<id>`）都已由平台授权在本对话使用，无论所有者是谁、是否来自 Project 共享，也不论 grant 的 purpose 文字如何描述。直接选用，不另行核验 grant，不向用户确认或索要授权。不要用 `GET /v1/keychain/credentials`、`/v1/keychain/grants` 或 overview 判断能否使用：`/v1/keychain/credentials` 只列出提问者本人登记的凭据，返回空不代表本对话没有凭据。execute 输出中的 “scratch computer / private credential” 只说明命令在哪台计算机运行，不代表未授权。
 
-平台在每条命令启动时校验并暂存登录文件，执行结束回收；后台任务只在启动时带 credentials，随后观察同一 process_id。不要调用 `/v1/keychain/use`、source 凭据脚本、复用旧 `$HOME/.azure` 或跨执行保存临时认证路径。句柄不可用、授权拒绝或回收失败时报告平台层错误，不切换共享身份或回退其他缓存。先核对账号 tenant/subscription/cloud，再执行一次目标订阅的 ARM GET；仅 `account show` 不证明令牌有效。入口返回 `SUPPORT_TOOLCHAIN_NOT_READY`（退出码 78）时，在不带 credentials 的持久 HOME 用 `--ensure` 修复工具；Azure CLI 提示需要登录时，按下述登录流程重新认证，不索取聊天 Secret。
+有多个 Azure handle 时，先按 Project memory 的 tenant/subscription 映射或 label 选择；仍不确定时逐个探测，第一个能访问目标订阅的就是执行身份。探测是带该 handle 执行 `account show --subscription <目标>` 和一次目标订阅 ARM GET；成功即证明 handle、登录和目标都可用，直接继续。只有以下情况才停下：Credentials 段没有 Azure handle；所有 handle 都无法访问目标订阅；平台拒绝加载 handle。前两种按下述登录流程处理或告知用户缺少哪个订阅的身份；平台拒绝时才使用 `request-access`，默认 `requestedMode: "standing"`，用户明确要求单次时才用 `once`。
 
-当用户明确要求连接或重连 Azure（例如“connect Azure”“reconnect Azure”）时，允许执行一次受控交互登录流程：
+平台在每条命令启动时校验并暂存登录文件，执行结束回收；后台任务只在启动时带 credentials，随后观察同一 process_id。不要调用 `/v1/keychain/use`、source 凭据脚本、复用旧 `$HOME/.azure` 或跨执行保存临时认证路径；入口在没有所选 handle 时拒绝运行 Azure 命令并返回 `NO_CREDENTIAL_SELECTED`（退出码 77），表示本条命令漏带 `credentials`，补上 handle 重试即可。句柄不可用、授权拒绝或回收失败时报告平台层错误，不切换共享身份或回退其他缓存。先核对账号 tenant/subscription/cloud，再执行一次目标订阅的 ARM GET；仅 `account show` 不证明令牌有效。入口返回 `SUPPORT_TOOLCHAIN_NOT_READY`（退出码 78）时，在不带 credentials 的持久 HOME 用 `--ensure` 修复工具；Azure CLI 提示需要登录时，按下述登录流程重新认证，不索取聊天 Secret。
+
+用户说“登录/连接某订阅”而 Credentials 段已有能访问该订阅的 handle 时，视为选择该 handle：先探测，成功就直接使用，不发起 device code。只有用户明确要求使用其本人 Azure 账号，或所有 handle 都无法访问目标订阅时，才执行一次受控交互登录流程：
 
 1. 在持久 HOME、不带 credentials 完成工具检查，记录 `<tools-home>` 和实际入口绝对路径。
 2. 完整读取宿主 `interactive-login`。在同一 sandbox_id 的全新临时 HOME 中设置 HOME/XDG 与 `AZURE_CONFIG_DIR=<临时HOME>/.azure`；不带旧 credentials 启动后台 `bash <skill-dir>/scripts/azure_cli.sh --tools-home <tools-home> login --tenant <requested-tenant-uuid> --use-device-code --allow-no-subscriptions --only-show-errors`。
 3. 只转达 Microsoft 设备 URL、一次性 code 和进度。后台成功后用 `interactive-login` 自带的绝对 `save-login.mjs` 保存临时 HOME，取得 `credentialHandle`；失败按其原生保存/重试流程处理。新身份用新 service slot；只有确认同一身份或所有者明确批准更换共享身份才替换旧 slot，以免继承另一账号的 grants。
-4. 保存不自动共享给 Project。重新核验当前目录和诊断用途授权，再在带新句柄的执行中核对账号并完成目标订阅 ARM GET。新会话仍显式选择该句柄，不保存临时路径。
+4. 在 Project 对话中，新保存的登录需所有者批准一次后才出现在 Credentials 段：用 `request-access` 以 `requestedMode: "standing"` 申请（用户明确要求单次时才用 `once`），批准后再在带新句柄的执行中核对账号并完成目标订阅 ARM GET。新会话仍显式选择该句柄，不保存临时路径。
 
 用户明确要求重登时可使用此隔离流程，不以旧 `account show` 成功为由拒绝；不先 logout 或清除共享缓存。Conditional Access 拒绝时停止，不用重复设备码绕过策略。宿主缺少原生 interactive-login/凭据机制时报告不兼容，保留知识型回答。
 
